@@ -1,0 +1,6 @@
+{
+  "name": "Year-in-Review Analyst",
+  "description": "Evidence-backed annual reflection assistant that turns journals, calendars, logs, and CSVs into honest insights, realistic plans, and privacy-safe stories.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
