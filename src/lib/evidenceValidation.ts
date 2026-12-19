@@ -48,6 +48,15 @@ export function computeMonthlyCoverage(chunks: EvidenceChunk[]): {
   return { countsByMonth, missingMonths, sparseMonths };
 }
 
+export function buildThinEvidenceReason(removedIds: string[]): string {
+  if (removedIds.length > 0) {
+    return `Downgraded to Thin Evidence: cited ID(s) [${removedIds.join(
+      ', '
+    )}] do not match any uploaded EvidenceChunk.`;
+  }
+  return 'Marked Thin Evidence: no supporting EvidenceChunk IDs were cited for this claim.';
+}
+
 /**
  * Validates a claim's cited evidence_ids against actual existing EvidenceChunk IDs.
  * Any claim with zero valid citations is automatically downgraded to `thin_evidence`.
@@ -61,6 +70,7 @@ export function validateCitationList(
   removedIds: string[];
   status: ClaimStatus;
   downgraded: boolean;
+  thinEvidenceReason?: string;
 } {
   const raw = Array.isArray(evidenceIds) ? evidenceIds : [];
   const validIds: string[] = [];
@@ -82,6 +92,7 @@ export function validateCitationList(
       removedIds,
       status: 'thin_evidence',
       downgraded: requestedStatus !== 'thin_evidence',
+      thinEvidenceReason: buildThinEvidenceReason(removedIds),
     };
   }
 
@@ -122,7 +133,17 @@ export function validateYearAnalysis(
     validIds,
     rawSynth.status
   );
-  if (synthCheck.downgraded) downgradedCount++;
+  if (synthCheck.downgraded) {
+    downgradedCount++;
+    extraDisclosures.push({
+      id: 'disc-downgraded-executive-synthesis',
+      area: 'Executive Synthesis',
+      reason:
+        synthCheck.thinEvidenceReason ??
+        'Downgraded to Thin Evidence because no valid uploaded EvidenceChunk IDs backed the synthesis.',
+      evidence_ids: [],
+    });
+  }
 
   const turningPoints = (analysis.turningPoints ?? []).map((tp) => {
     const check = validateCitationList(tp.evidence_ids, validIds, tp.status);
@@ -131,11 +152,21 @@ export function validateYearAnalysis(
       extraDisclosures.push({
         id: `disc-downgraded-${tp.id}`,
         area: `Turning Point: ${tp.title}`,
-        reason: 'Downgraded to Thin Evidence because no valid uploaded EvidenceChunk IDs backed this claim.',
+        reason:
+          check.thinEvidenceReason ??
+          'Downgraded to Thin Evidence because no valid uploaded EvidenceChunk IDs backed this claim.',
         evidence_ids: [],
       });
     }
-    return { ...tp, evidence_ids: check.validIds, status: check.status };
+    return {
+      ...tp,
+      evidence_ids: check.validIds,
+      status: check.status,
+      thinEvidenceReason:
+        check.status === 'thin_evidence'
+          ? tp.thinEvidenceReason ?? check.thinEvidenceReason
+          : undefined,
+    };
   });
 
   const patterns = (analysis.patterns ?? []).map((pt) => {
@@ -145,11 +176,21 @@ export function validateYearAnalysis(
       extraDisclosures.push({
         id: `disc-downgraded-${pt.id}`,
         area: `Pattern: ${pt.title}`,
-        reason: 'Downgraded to Thin Evidence because cited source IDs could not be verified against uploaded artifacts.',
+        reason:
+          check.thinEvidenceReason ??
+          'Downgraded to Thin Evidence because cited source IDs could not be verified against uploaded artifacts.',
         evidence_ids: [],
       });
     }
-    return { ...pt, evidence_ids: check.validIds, status: check.status };
+    return {
+      ...pt,
+      evidence_ids: check.validIds,
+      status: check.status,
+      thinEvidenceReason:
+        check.status === 'thin_evidence'
+          ? pt.thinEvidenceReason ?? check.thinEvidenceReason
+          : undefined,
+    };
   });
 
   const blindSpots = (analysis.blindSpots ?? []).map((bs) => {
@@ -159,11 +200,21 @@ export function validateYearAnalysis(
       extraDisclosures.push({
         id: `disc-downgraded-${bs.id}`,
         area: `Blind Spot: ${bs.statedGoal}`,
-        reason: 'Downgraded to Thin Evidence because supporting log references were missing or invalid.',
+        reason:
+          check.thinEvidenceReason ??
+          'Downgraded to Thin Evidence because supporting log references were missing or invalid.',
         evidence_ids: [],
       });
     }
-    return { ...bs, evidence_ids: check.validIds, status: check.status };
+    return {
+      ...bs,
+      evidence_ids: check.validIds,
+      status: check.status,
+      thinEvidenceReason:
+        check.status === 'thin_evidence'
+          ? bs.thinEvidenceReason ?? check.thinEvidenceReason
+          : undefined,
+    };
   });
 
   // Normalize monthly timeline to 12 full months grounded in real evidence counts
@@ -239,6 +290,10 @@ export function validateYearAnalysis(
         confidenceScore: clampScore(rawSynth.confidenceScore),
         evidence_ids: synthCheck.validIds,
         status: synthCheck.status,
+        thinEvidenceReason:
+          synthCheck.status === 'thin_evidence'
+            ? rawSynth.thinEvidenceReason ?? synthCheck.thinEvidenceReason
+            : undefined,
       },
       monthlyTimeline,
       turningPoints,
@@ -251,28 +306,28 @@ export function validateYearAnalysis(
 
 export function validateNextYearPlan(plan: NextYearPlan, chunks: EvidenceChunk[]): NextYearPlan {
   const validIds = new Set(chunks.map((c) => c.id));
+  const mapClaim = <T extends { evidence_ids?: string[]; status: ClaimStatus; thinEvidenceReason?: string }>(
+    item: T
+  ): T & { evidence_ids: string[] } => {
+    const check = validateCitationList(item.evidence_ids, validIds, item.status);
+    return {
+      ...item,
+      evidence_ids: check.validIds,
+      status: check.status,
+      thinEvidenceReason:
+        check.status === 'thin_evidence'
+          ? item.thinEvidenceReason ?? check.thinEvidenceReason
+          : undefined,
+    };
+  };
+
   return {
     ...plan,
-    quarterlyThemes: (plan.quarterlyThemes ?? []).map((q) => {
-      const check = validateCitationList(q.evidence_ids, validIds, q.status);
-      return { ...q, evidence_ids: check.validIds, status: check.status };
-    }),
-    concreteBets: (plan.concreteBets ?? []).map((b) => {
-      const check = validateCitationList(b.evidence_ids, validIds, b.status);
-      return { ...b, evidence_ids: check.validIds, status: check.status };
-    }),
-    stopDoing: (plan.stopDoing ?? []).map((s) => {
-      const check = validateCitationList(s.evidence_ids, validIds, s.status);
-      return { ...s, evidence_ids: check.validIds, status: check.status };
-    }),
-    riskMitigations: (plan.riskMitigations ?? []).map((r) => {
-      const check = validateCitationList(r.evidence_ids, validIds, r.status);
-      return { ...r, evidence_ids: check.validIds, status: check.status };
-    }),
-    assumptions: (plan.assumptions ?? []).map((a) => {
-      const check = validateCitationList(a.evidence_ids, validIds, a.status);
-      return { ...a, evidence_ids: check.validIds, status: check.status };
-    }),
+    quarterlyThemes: (plan.quarterlyThemes ?? []).map(mapClaim),
+    concreteBets: (plan.concreteBets ?? []).map(mapClaim),
+    stopDoing: (plan.stopDoing ?? []).map(mapClaim),
+    riskMitigations: (plan.riskMitigations ?? []).map(mapClaim),
+    assumptions: (plan.assumptions ?? []).map(mapClaim),
   };
 }
 

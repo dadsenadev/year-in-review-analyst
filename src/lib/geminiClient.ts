@@ -19,8 +19,61 @@ const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const MAX_CLIENT_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 450;
 
+// In-memory request deduplication & input-fingerprint cache to prevent duplicate LLM calls
+const inFlightRequests = new Map<string, Promise<unknown>>();
+const completedResponseCache = new Map<string, unknown>();
+
+export function clearGeminiClientCache(): void {
+  inFlightRequests.clear();
+  completedResponseCache.clear();
+}
+
+export function buildGeminiRequestFingerprint(endpoint: string, payload: unknown): string {
+  return `${endpoint}::${JSON.stringify(payload)}`;
+}
+
+async function runDeduplicatedRequest<T>(
+  fingerprint: string,
+  force: boolean | undefined,
+  executor: () => Promise<T>
+): Promise<T> {
+  if (!force && completedResponseCache.has(fingerprint)) {
+    return completedResponseCache.get(fingerprint) as T;
+  }
+  const active = inFlightRequests.get(fingerprint);
+  if (active) {
+    return active as Promise<T>;
+  }
+
+  const promise = executor()
+    .then((res) => {
+      completedResponseCache.set(fingerprint, res);
+      if (completedResponseCache.size > 24) {
+        const oldestKey = completedResponseCache.keys().next().value;
+        if (oldestKey) completedResponseCache.delete(oldestKey);
+      }
+      return res;
+    })
+    .finally(() => {
+      inFlightRequests.delete(fingerprint);
+    });
+
+  inFlightRequests.set(fingerprint, promise);
+  return promise;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function scrubClientErrorText(raw: string): string {
+  return raw
+    .replace(/\r?\n\s*at\s+[\s\S]*$/m, '')
+    .replace(/AIza[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+    .replace(/([?&](?:key|api_key)=)[^&\s"']+/gi, '$1[REDACTED_KEY]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 280);
 }
 
 async function parseErrorResponse(res: Response): Promise<string> {
@@ -29,12 +82,16 @@ async function parseErrorResponse(res: Response): Promise<string> {
   if (trimmed) {
     try {
       const data = JSON.parse(trimmed) as { error?: string; message?: string };
-      if (typeof data?.error === 'string' && data.error.trim()) return data.error;
-      if (typeof data?.message === 'string' && data.message.trim()) return data.message;
+      if (typeof data?.error === 'string' && data.error.trim()) {
+        return scrubClientErrorText(data.error);
+      }
+      if (typeof data?.message === 'string' && data.message.trim()) {
+        return scrubClientErrorText(data.message);
+      }
     } catch {
       // Non-JSON error body (e.g. reverse proxy HTML or plain text)
       if (!/^<!doctype|^<html/i.test(trimmed)) {
-        return trimmed.slice(0, 240);
+        return scrubClientErrorText(trimmed);
       }
     }
   }
@@ -147,28 +204,37 @@ export async function runYearAnalysisApi(params: {
   reviewYear: number;
   datasetLabel: string;
   signal?: AbortSignal;
+  force?: boolean;
 }): Promise<{
   analysis: YearAnalysis;
   downgradedCount: number;
   report: GroundingVerificationReport;
 }> {
-  const raw = await postJsonWithRetry<YearAnalysis>(
-    '/api/gemini/analyze',
-    {
-      chunks: params.chunks,
-      adjustments: params.adjustments,
-      reviewYear: params.reviewYear,
-      datasetLabel: params.datasetLabel,
-    },
-    'Year Overview Analysis',
-    params.signal
-  );
-  const verified = verifyYearAnalysisGrounding(raw, params.chunks);
-  return {
-    analysis: verified.analysis,
-    downgradedCount: verified.report.downgradedClaimCount,
-    report: verified.report,
+  if (!Array.isArray(params.chunks) || params.chunks.length === 0) {
+    throw new Error('Upload or load at least one evidence artifact before running analysis.');
+  }
+  const body = {
+    chunks: params.chunks,
+    adjustments: params.adjustments,
+    reviewYear: params.reviewYear,
+    datasetLabel: params.datasetLabel,
   };
+  const fp = buildGeminiRequestFingerprint('/api/gemini/analyze', body);
+
+  return runDeduplicatedRequest(fp, params.force, async () => {
+    const raw = await postJsonWithRetry<YearAnalysis>(
+      '/api/gemini/analyze',
+      body,
+      'Year Overview Analysis',
+      params.signal
+    );
+    const verified = verifyYearAnalysisGrounding(raw, params.chunks);
+    return {
+      analysis: verified.analysis,
+      downgradedCount: verified.report.downgradedClaimCount,
+      report: verified.report,
+    };
+  });
 }
 
 export async function runNextYearPlanApi(params: {
@@ -179,21 +245,31 @@ export async function runNextYearPlanApi(params: {
   reviewYear: number;
   datasetLabel: string;
   signal?: AbortSignal;
+  force?: boolean;
 }): Promise<{ plan: NextYearPlan; report: GroundingVerificationReport }> {
-  const raw = await postJsonWithRetry<NextYearPlan>(
-    '/api/gemini/plan',
-    {
-      chunks: params.chunks,
-      analysis: params.analysis,
-      adjustments: params.adjustments,
-      capacityLevel: params.capacityLevel,
-      reviewYear: params.reviewYear,
-      datasetLabel: params.datasetLabel,
-    },
-    'Next-Year Plan',
-    params.signal
-  );
-  return verifyNextYearPlanGrounding(raw, params.chunks);
+  if (!Array.isArray(params.chunks) || params.chunks.length === 0) {
+    throw new Error('No evidence artifacts available to build a Next-Year Plan.');
+  }
+  const safeCapacity = Math.max(1, Math.min(100, Math.round(params.capacityLevel || 65)));
+  const body = {
+    chunks: params.chunks,
+    analysis: params.analysis,
+    adjustments: params.adjustments,
+    capacityLevel: safeCapacity,
+    reviewYear: params.reviewYear,
+    datasetLabel: params.datasetLabel,
+  };
+  const fp = buildGeminiRequestFingerprint('/api/gemini/plan', body);
+
+  return runDeduplicatedRequest(fp, params.force, async () => {
+    const raw = await postJsonWithRetry<NextYearPlan>(
+      '/api/gemini/plan',
+      body,
+      'Next-Year Plan',
+      params.signal
+    );
+    return verifyNextYearPlanGrounding(raw, params.chunks);
+  });
 }
 
 export async function runShareableStoryApi(params: {
@@ -202,6 +278,7 @@ export async function runShareableStoryApi(params: {
   reviewYear: number;
   datasetLabel: string;
   signal?: AbortSignal;
+  force?: boolean;
 }): Promise<{ story: ShareableStory; report: GroundingVerificationReport }> {
   // Strictly exclude private chunks AND private-referencing adjustments BEFORE sending over the wire
   const { publicChunks, privateChunks } = partitionPrivacyChunks(params.chunks);
@@ -212,19 +289,24 @@ export async function runShareableStoryApi(params: {
     );
   }
 
-  const raw = await postJsonWithRetry<ShareableStory>(
-    '/api/gemini/story',
-    {
-      publicChunks,
-      adjustments: safeAdjustments,
-      reviewYear: params.reviewYear,
-      datasetLabel: params.datasetLabel,
-      redactedCount: privateChunks.length,
-    },
-    'Shareable Story',
-    params.signal
-  );
-  return verifyShareableStoryGrounding(raw, params.chunks);
+  const body = {
+    publicChunks,
+    adjustments: safeAdjustments,
+    reviewYear: params.reviewYear,
+    datasetLabel: params.datasetLabel,
+    redactedCount: privateChunks.length,
+  };
+  const fp = buildGeminiRequestFingerprint('/api/gemini/story', body);
+
+  return runDeduplicatedRequest(fp, params.force, async () => {
+    const raw = await postJsonWithRetry<ShareableStory>(
+      '/api/gemini/story',
+      body,
+      'Shareable Story',
+      params.signal
+    );
+    return verifyShareableStoryGrounding(raw, params.chunks);
+  });
 }
 
 export async function streamAnalystChatApi(params: {
@@ -236,12 +318,20 @@ export async function streamAnalystChatApi(params: {
   onToken: (delta: string) => void;
   signal?: AbortSignal;
 }): Promise<string> {
+  const trimmedQuestion = params.question.trim();
+  if (!trimmedQuestion) {
+    throw new Error('Question cannot be empty.');
+  }
+  if (!Array.isArray(params.chunks) || params.chunks.length === 0) {
+    throw new Error('Upload or load evidence artifacts before asking questions.');
+  }
+
   const res = await fetch('/api/gemini/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      question: params.question,
-      history: params.history.map((m) => ({ role: m.role, content: m.content })),
+      question: trimmedQuestion.slice(0, 4000),
+      history: params.history.slice(-30).map((m) => ({ role: m.role, content: m.content })),
       chunks: params.chunks,
       adjustments: params.adjustments,
       reviewYear: params.reviewYear,

@@ -76,38 +76,32 @@ export interface MonthlyMetric {
   highlight?: string;
 }
 
-export interface TurningPoint {
+export interface InsightClaim {
   id: string;
+  evidence_ids: string[];
+  status: ClaimStatus;
+  thinEvidenceReason?: string;
+  adjustmentNote?: string;
+  previousClaim?: string;
+}
+
+export interface TurningPoint extends InsightClaim {
   month: string;
   title: string;
   summary: string;
   impact: 'win' | 'friction' | 'pivot';
-  evidence_ids: string[];
-  status: ClaimStatus;
-  adjustmentNote?: string;
-  previousClaim?: string;
 }
 
-export interface PatternSignal {
-  id: string;
+export interface PatternSignal extends InsightClaim {
   category: 'energy' | 'drain' | 'win' | 'friction';
   title: string;
   detail: string;
-  evidence_ids: string[];
-  status: ClaimStatus;
-  adjustmentNote?: string;
-  previousClaim?: string;
 }
 
-export interface BlindSpot {
-  id: string;
+export interface BlindSpot extends InsightClaim {
   statedGoal: string;
   actualBehavior: string;
   consequence: string;
-  evidence_ids: string[];
-  status: ClaimStatus;
-  adjustmentNote?: string;
-  previousClaim?: string;
 }
 
 export interface ThinEvidenceDisclosure {
@@ -129,6 +123,7 @@ export interface YearAnalysis {
     coverageSummary: string;
     evidence_ids: string[];
     status: ClaimStatus;
+    thinEvidenceReason?: string;
     adjustmentNote?: string;
     previousClaim?: string;
   };
@@ -139,57 +134,32 @@ export interface YearAnalysis {
   thinEvidenceDisclosures: ThinEvidenceDisclosure[];
 }
 
-export interface QuarterlyTheme {
-  id: string;
+export interface QuarterlyTheme extends InsightClaim {
   quarter: 'Q1' | 'Q2' | 'Q3' | 'Q4';
   theme: string;
   focus: string;
-  evidence_ids: string[];
-  status: ClaimStatus;
-  adjustmentNote?: string;
-  previousClaim?: string;
 }
 
-export interface ConcreteBet {
-  id: string;
+export interface ConcreteBet extends InsightClaim {
   title: string;
   metric: string;
   effort: 'low' | 'medium' | 'high';
   rationale: string;
-  evidence_ids: string[];
-  status: ClaimStatus;
-  adjustmentNote?: string;
-  previousClaim?: string;
 }
 
-export interface StopDoingItem {
-  id: string;
+export interface StopDoingItem extends InsightClaim {
   habit: string;
   whyStop: string;
-  evidence_ids: string[];
-  status: ClaimStatus;
-  adjustmentNote?: string;
-  previousClaim?: string;
 }
 
-export interface RiskMitigation {
-  id: string;
+export interface RiskMitigation extends InsightClaim {
   risk: string;
   mitigation: string;
-  evidence_ids: string[];
-  status: ClaimStatus;
-  adjustmentNote?: string;
-  previousClaim?: string;
 }
 
-export interface PlanAssumption {
-  id: string;
+export interface PlanAssumption extends InsightClaim {
   assumption: string;
   verificationCheck: string;
-  evidence_ids: string[];
-  status: ClaimStatus;
-  adjustmentNote?: string;
-  previousClaim?: string;
 }
 
 export interface NextYearPlan {
@@ -212,6 +182,7 @@ export interface StorySlide {
   keyStat?: string;
   evidence_ids: string[];
   status?: ClaimStatus;
+  thinEvidenceReason?: string;
   adjustmentNote?: string;
   previousClaim?: string;
 }
@@ -234,6 +205,7 @@ export interface ChatMessage {
   citedIds: string[];
   strippedCitationIds?: string[];
   groundingStatus?: ClaimStatus;
+  thinEvidenceReason?: string;
   timestamp: string;
   isStreaming?: boolean;
   adjustmentId?: string;

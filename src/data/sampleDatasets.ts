@@ -978,6 +978,8 @@ const TEAM_RAW_STORY: ShareableStory = {
   ],
 };
 
+export const DEFAULT_DATASET_ID: Exclude<DatasetId, 'custom'> = 'solo-builder';
+
 export const SAMPLE_DATASETS: Record<Exclude<DatasetId, 'custom'>, SampleDatasetBundle> = {
   'solo-builder': {
     id: 'solo-builder',

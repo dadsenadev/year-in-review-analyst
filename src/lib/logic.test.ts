@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   INGESTION_LIMITS,
+  deduplicateEvidenceChunks,
   parseArtifactBatch,
   parseArtifactFile,
   parseCsvRows,
@@ -20,6 +21,7 @@ import {
   reconcileLiveResynthesis,
 } from './challengeResynthesis';
 import { exportPlanAsMarkdown, exportStoryAsHtml, exportStoryAsMarkdown } from './exporters';
+import { auditStoryPrivacy, filterPublicAdjustmentsForStory } from './privacyAudit';
 import { parseSseEventBlock } from './geminiClient';
 import {
   verifyChatMessageGrounding,
@@ -33,7 +35,7 @@ import {
   parseStructuredJsonResponse,
   type GeminiClientLike,
 } from '../services/geminiService';
-import { SAMPLE_DATASETS } from '../data/sampleDatasets';
+import { DEFAULT_DATASET_ID, SAMPLE_DATASETS } from '../data/sampleDatasets';
 import type {
   AnalystAdjustment,
   ChatMessage,
@@ -640,4 +642,132 @@ test('Challenge & Reshape stores AnalystAdjustment and re-synthesizes Overview, 
   });
   assert.equal(reconciled.adjustment.resynthesisMode, 'gemini');
   assert.ok(reconciled.adjustment.diffs?.some((d) => d.surface === 'story'));
+});
+
+test('Exporters enforce hard exclusion of private IDs, titles, and excerpts and sanitize raw HTML/XSS', () => {
+  const solo = SAMPLE_DATASETS['solo-builder'];
+  const privateTherapy = solo.chunks.find((c) => c.id === 'ev-05')!;
+  const privateTax = solo.chunks.find((c) => c.id === 'ev-09')!;
+
+  const contaminatedStory: ShareableStory = {
+    generatedAt: '2026-12-19T00:00:00Z',
+    isAiGenerated: true,
+    title: `2026 Founder Story — ${privateTherapy.title} <script>alert(1)</script>`,
+    subtitle: 'Public retrospective',
+    audienceNote: 'Public readers',
+    includedChunkIds: [],
+    redactedChunkIds: [],
+    slides: [
+      {
+        id: 'slide-1',
+        kicker: 'Milestone',
+        headline: 'Strong Q4 Finish <img src=x onerror=alert(1)>',
+        body: `Reached $13.8k MRR [ev-15]. Leak check: ${privateTax.excerpt} [ev-09] [click](javascript:alert(2)).`,
+        evidence_ids: ['ev-15', 'ev-09'],
+      },
+    ],
+  };
+
+  // Raw story before sanitization is caught by auditStoryPrivacy
+  const rawAudit = auditStoryPrivacy({ story: contaminatedStory, chunks: solo.chunks });
+  assert.equal(rawAudit.passed, false);
+
+  // Markdown & HTML exporters strip all private IDs, titles, excerpts, and raw HTML/JS URIs
+  const md = exportStoryAsMarkdown(contaminatedStory, solo.chunks);
+  const html = exportStoryAsHtml(contaminatedStory, solo.chunks);
+  const sanitizedStory = sanitizeShareableStory(contaminatedStory, solo.chunks);
+
+  const exportAudit = auditStoryPrivacy({
+    story: sanitizedStory,
+    chunks: solo.chunks,
+    markdownOutput: md,
+    htmlOutput: html,
+  });
+
+  assert.equal(exportAudit.passed, true);
+  assert.equal(exportAudit.leaks.length, 0);
+  assert.ok(!md.includes('ev-09'));
+  assert.ok(!md.includes(privateTherapy.title));
+  assert.ok(!html.includes(privateTax.excerpt));
+  assert.ok(!md.includes('<script>'));
+  assert.ok(!md.includes('javascript:alert'));
+  assert.ok(!html.includes('<script>'));
+  assert.ok(html.includes('Content-Security-Policy'));
+
+  // Private-referencing adjustments are also excluded before story prompt construction
+  const filteredAdj = filterPublicAdjustmentsForStory(
+    [
+      {
+        id: 'adj-private',
+        targetId: 'ev-05',
+        targetTitle: privateTherapy.title,
+        targetSection: 'pattern',
+        originalClaim: privateTherapy.excerpt,
+        userOverride: 'Do not leak',
+        rationale: 'Private',
+        createdAt: '2026-12-19T00:00:00Z',
+      },
+    ],
+    solo.chunks
+  );
+  assert.equal(filteredAdj.length, 0);
+});
+
+test('Solo Builder / Founder default sample dataset maintains full structural, citation, and privacy integrity', () => {
+  assert.equal(DEFAULT_DATASET_ID, 'solo-builder');
+  const solo = SAMPLE_DATASETS[DEFAULT_DATASET_ID];
+
+  assert.equal(solo.reviewYear, 2026);
+  assert.equal(solo.chunks.length, 18);
+
+  // Unique IDs and valid 2026 ISO timestamps across all 5 file types
+  const ids = new Set(solo.chunks.map((c) => c.id));
+  assert.equal(ids.size, solo.chunks.length);
+  assert.ok(solo.chunks.every((c) => /^2026-\d{2}-\d{2}$/.test(c.timestamp)));
+
+  const formats = new Set(solo.chunks.map((c) => c.metadata?.format));
+  assert.deepEqual(formats, new Set(['markdown', 'json', 'csv', 'ics', 'txt']));
+
+  // Intentional thin-evidence gaps (Apr & Oct missing, Jul & Aug single-record) and 4 private items
+  const coverage = computeMonthlyCoverage(solo.chunks);
+  assert.deepEqual(coverage.missingMonths, ['Apr', 'Oct']);
+  assert.deepEqual(coverage.sparseMonths, ['Jul', 'Aug']);
+  assert.equal(solo.chunks.filter((c) => c.isPrivate).length, 4);
+
+  // Zero downgraded claims in initialAnalysis & initialPlan, and 0 privacy leaks in initialStory
+  const analysisCheck = verifyYearAnalysisGrounding(solo.initialAnalysis, solo.chunks);
+  assert.equal(analysisCheck.report.downgradedClaimCount, 0);
+  assert.equal(analysisCheck.report.strippedCitationIds.length, 0);
+
+  const planCheck = verifyNextYearPlanGrounding(solo.initialPlan, solo.chunks);
+  assert.equal(planCheck.report.downgradedClaimCount, 0);
+
+  const storyMd = exportStoryAsMarkdown(solo.initialStory, solo.chunks);
+  const storyHtml = exportStoryAsHtml(solo.initialStory, solo.chunks);
+  const storyPrivacy = auditStoryPrivacy({
+    story: solo.initialStory,
+    chunks: solo.chunks,
+    markdownOutput: storyMd,
+    htmlOutput: storyHtml,
+  });
+  assert.equal(storyPrivacy.passed, true);
+
+  // Explicit thinEvidenceReason populated when claims or chat answers lack valid citations
+  const uncitedChat = verifyChatMessageGrounding(
+    {
+      id: 'chat-check',
+      role: 'assistant',
+      content: 'Unbacked claim [ev-nonexistent].',
+      citedIds: ['ev-nonexistent'],
+      timestamp: '2026-12-19T00:00:00Z',
+    },
+    solo.chunks
+  );
+  assert.equal(uncitedChat.message.groundingStatus, 'thin_evidence');
+  assert.match(uncitedChat.message.thinEvidenceReason ?? '', /ev-nonexistent/);
+
+  // Content deduplication skips exact duplicates while disambiguating distinct records with colliding IDs
+  const dedupExact = deduplicateEvidenceChunks(solo.chunks, [solo.chunks[0]]);
+  assert.equal(dedupExact.uniqueChunks.length, 0);
+  assert.equal(dedupExact.duplicateCount, 1);
 });

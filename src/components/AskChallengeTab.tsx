@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, FileSearch, MessageSquare, Send, SlidersHorizontal, Trash2 } from 'lucide-react';
 import type { AnalystAdjustment, ChatMessage, EvidenceChunk } from '../types/review';
 import type { ChallengeTarget } from './ChallengeModal';
-import { AdjustmentDiffView, CitationList, InlineErrorBanner, StatusBadge } from './EditorialBadges';
+import {
+  AdjustmentDiffView,
+  CitationList,
+  InlineErrorBanner,
+  StatusBadge,
+  ThinEvidenceCallout,
+} from './EditorialBadges';
 
 interface AskChallengeTabProps {
   chunks: EvidenceChunk[];
@@ -189,10 +195,11 @@ export function AskChallengeTab({
                         {!isUser && !msg.isStreaming && (
                           <StatusBadge
                             status={
-                              msg.adjustmentId
+                              msg.citedIds.length === 0
+                                ? 'thin_evidence'
+                                : msg.adjustmentId
                                 ? 'adjusted'
-                                : msg.groundingStatus ??
-                                  (msg.citedIds.length > 0 ? 'evidence_backed' : 'thin_evidence')
+                                : msg.groundingStatus ?? 'evidence_backed'
                             }
                           />
                         )}
@@ -210,7 +217,18 @@ export function AskChallengeTab({
                         />
                       )}
 
-                      {!isUser && !msg.isStreaming && msg.strippedCitationIds && msg.strippedCitationIds.length > 0 && (
+                      {!isUser && !msg.isStreaming && msg.citedIds.length === 0 && (
+                        <div className="mt-3">
+                          <ThinEvidenceCallout
+                            reason={
+                              msg.thinEvidenceReason ??
+                              'Marked Thin Evidence: no verified EvidenceChunk IDs were cited in this reply.'
+                            }
+                          />
+                        </div>
+                      )}
+
+                      {!isUser && !msg.isStreaming && msg.strippedCitationIds && msg.strippedCitationIds.length > 0 && msg.citedIds.length > 0 && (
                         <div className="mt-3 px-3 py-2 bg-[#FFFBEB] border border-[#FDE68A] rounded text-xs text-[#92400E] flex items-center gap-2">
                           <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           <span>

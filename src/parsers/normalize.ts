@@ -1,4 +1,9 @@
-import type { EvidenceMetadata, EvidenceMetadataValue, SourceType } from '../types/review';
+import type {
+  EvidenceChunk,
+  EvidenceMetadata,
+  EvidenceMetadataValue,
+  SourceType,
+} from '../types/review';
 import { INGESTION_LIMITS, type ParseOptions } from './types';
 
 export const VALID_SOURCE_TYPES = new Set<SourceType>([
@@ -294,4 +299,47 @@ export function truncateText(text: string, maxLength: number): { text: string; t
     return { text: normalized, truncated: false };
   }
   return { text: `${normalized.slice(0, maxLength - 1).trimEnd()}…`, truncated: true };
+}
+
+export function computeChunkContentFingerprint(chunk: Pick<EvidenceChunk, 'sourceType' | 'timestamp' | 'title' | 'excerpt'>): string {
+  const normTitle = chunk.title.replace(/\s+/g, ' ').trim().toLowerCase();
+  const normExcerpt = chunk.excerpt.replace(/\s+/g, ' ').trim().toLowerCase();
+  return `${chunk.sourceType}|${chunk.timestamp.slice(0, 10)}|${normTitle}|${normExcerpt}`;
+}
+
+/**
+ * Deduplicates incoming EvidenceChunks against existing workspace chunks and within
+ * the incoming batch itself (by normalized content fingerprint), while safely
+ * disambiguating any colliding chunk IDs when content differs.
+ */
+export function deduplicateEvidenceChunks(
+  existingChunks: EvidenceChunk[],
+  incomingChunks: EvidenceChunk[]
+): { uniqueChunks: EvidenceChunk[]; duplicateCount: number } {
+  const seenFingerprints = new Set<string>(existingChunks.map(computeChunkContentFingerprint));
+  const usedIds = new Set<string>(existingChunks.map((c) => c.id));
+  const uniqueChunks: EvidenceChunk[] = [];
+  let duplicateCount = 0;
+
+  for (let i = 0; i < incomingChunks.length; i++) {
+    const candidate = incomingChunks[i];
+    const fp = computeChunkContentFingerprint(candidate);
+    if (seenFingerprints.has(fp)) {
+      duplicateCount++;
+      continue;
+    }
+    seenFingerprints.add(fp);
+
+    let resolvedId = candidate.id;
+    let suffix = 1;
+    while (usedIds.has(resolvedId)) {
+      resolvedId = `${candidate.id}-${suffix}`;
+      suffix++;
+    }
+    usedIds.add(resolvedId);
+
+    uniqueChunks.push(resolvedId === candidate.id ? candidate : { ...candidate, id: resolvedId });
+  }
+
+  return { uniqueChunks, duplicateCount };
 }

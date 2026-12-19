@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useCallback, useRef } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, FileText, Lock, Unlock, X } from 'lucide-react';
 import type { EvidenceChunk } from '../types/review';
+import { useDialogFocusTrap } from '../lib/useDialogFocusTrap';
 import { PrivateBadge } from './EditorialBadges';
 
 interface EvidenceDrawerProps {
@@ -22,38 +23,50 @@ export function EvidenceDrawer({
   onSelectId,
   onTogglePrivacy,
 }: EvidenceDrawerProps) {
-  useEffect(() => {
-    if (!chunk) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [chunk, onClose]);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const relatedChunks = chunk
+    ? relatedIds
+        .map((id) => allChunks.find((c) => c.id === id))
+        .filter((c): c is EvidenceChunk => Boolean(c))
+    : [];
+  const currentIdx = chunk ? relatedChunks.findIndex((c) => c.id === chunk.id) : -1;
+
+  const handleArrowStep = useCallback(
+    (e: KeyboardEvent) => {
+      if (relatedChunks.length <= 1 || currentIdx < 0) return;
+      if (e.key === 'ArrowLeft' && currentIdx > 0) {
+        e.preventDefault();
+        onSelectId(relatedChunks[currentIdx - 1].id);
+      } else if (e.key === 'ArrowRight' && currentIdx < relatedChunks.length - 1) {
+        e.preventDefault();
+        onSelectId(relatedChunks[currentIdx + 1].id);
+      }
+    },
+    [relatedChunks, currentIdx, onSelectId]
+  );
+
+  useDialogFocusTrap(Boolean(chunk), panelRef, onClose, handleArrowStep);
 
   if (!chunk) return null;
 
-  const relatedChunks = relatedIds
-    .map((id) => allChunks.find((c) => c.id === id))
-    .filter((c): c is EvidenceChunk => Boolean(c));
-  const currentIdx = relatedChunks.findIndex((c) => c.id === chunk.id);
-
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-stone-950/30 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end bg-stone-950/35 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
-      aria-label={`Evidence inspection for ${chunk.id}`}
+      aria-labelledby="evidence-drawer-title"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg bg-white h-full border-l border-stone-200 flex flex-col overflow-hidden"
+        ref={panelRef}
+        tabIndex={-1}
+        className="w-full max-w-lg bg-white h-full border-l border-stone-200 flex flex-col overflow-hidden focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="px-6 py-5 border-b border-stone-200 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-stone-500">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-stone-600">
               <span>Evidence Drawer</span>
               <span aria-hidden="true">·</span>
               <span className="font-semibold text-[#1E3A8A]">{chunk.id}</span>
@@ -66,7 +79,10 @@ export function EvidenceDrawer({
                 </>
               )}
             </div>
-            <h2 className="mt-1 font-serif text-xl font-semibold text-stone-950 leading-snug">
+            <h2
+              id="evidence-drawer-title"
+              className="mt-1 font-serif text-xl font-semibold text-stone-950 leading-snug"
+            >
               {chunk.title}
             </h2>
             {claimContext && (
@@ -100,9 +116,10 @@ export function EvidenceDrawer({
             )}
             <button
               type="button"
+              data-autofocus="true"
               onClick={onClose}
               aria-label="Close Evidence Drawer"
-              className="p-2 text-stone-500 hover:text-stone-900 hover:bg-stone-100 rounded-md transition-colors"
+              className="p-2 text-stone-600 hover:text-stone-950 hover:bg-stone-100 rounded-md transition-colors"
             >
               <X className="w-5 h-5" aria-hidden="true" />
             </button>

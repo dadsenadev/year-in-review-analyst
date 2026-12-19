@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useRef } from 'react';
 import { AlertTriangle, CheckCircle2, ShieldCheck, X } from 'lucide-react';
 import type { PrivacyAuditReport } from '../lib/privacyAudit';
+import { useDialogFocusTrap } from '../lib/useDialogFocusTrap';
 import { PrivateBadge } from './EditorialBadges';
 
 interface PrivacyVerificationDrawerProps {
@@ -14,14 +15,8 @@ export function PrivacyVerificationDrawer({
   report,
   onClose,
 }: PrivacyVerificationDrawerProps) {
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocusTrap(open, panelRef, onClose);
 
   if (!open) return null;
 
@@ -53,21 +48,26 @@ export function PrivacyVerificationDrawer({
       className="fixed inset-0 z-50 flex justify-end bg-stone-950/35 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
-      aria-label="Privacy Verification Drawer"
+      aria-labelledby="privacy-drawer-title"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white h-full border-l border-stone-200 flex flex-col overflow-hidden"
+        ref={panelRef}
+        tabIndex={-1}
+        className="w-full max-w-xl bg-white h-full border-l border-stone-200 flex flex-col overflow-hidden focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="px-6 py-5 border-b border-stone-200 flex items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 text-xs font-mono text-stone-500">
+            <div className="flex items-center gap-2 text-xs font-mono text-stone-600">
               <ShieldCheck className="w-4 h-4 text-[#14532D]" aria-hidden="true" />
               <span>Privacy Verification Audit</span>
             </div>
-            <h2 className="mt-1 font-serif text-xl font-semibold text-stone-950">
+            <h2
+              id="privacy-drawer-title"
+              className="mt-1 font-serif text-xl font-semibold text-stone-950"
+            >
               {report.passed
                 ? 'Zero Private Titles or Excerpts Detected'
                 : `${report.leaks.length} Privacy Leak(s) Flagged`}
@@ -75,9 +75,10 @@ export function PrivacyVerificationDrawer({
           </div>
           <button
             type="button"
+            data-autofocus="true"
             onClick={onClose}
             aria-label="Close Privacy Verification Drawer"
-            className="p-2 text-stone-500 hover:text-stone-900 hover:bg-stone-100 rounded-md transition-colors"
+            className="p-2 text-stone-600 hover:text-stone-950 hover:bg-stone-100 rounded-md transition-colors"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>

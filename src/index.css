@@ -10,6 +10,7 @@
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    color-scheme: light;
   }
 
   h1, h2, .font-editorial {
@@ -19,6 +20,25 @@
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Global high-contrast keyboard focus ring across all interactive controls */
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible,
+  [role="tab"]:focus-visible {
+    outline: 2px solid #1E3A8A;
+    outline-offset: 2px;
+  }
+}
+
+@media (forced-colors: active) {
+  .status-badge,
+  mark {
+    forced-color-adjust: auto;
+    border: 1px solid CanvasText;
   }
 }
 

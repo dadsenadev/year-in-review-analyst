@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   INGESTION_LIMITS,
+  deduplicateEvidenceChunks,
   parseArtifactBatch,
   parseArtifactFile,
 } from '../parsers';
@@ -24,12 +25,22 @@ import {
   auditStoryPrivacy,
   filterPublicAdjustmentsForStory,
 } from '../lib/privacyAudit';
-import { exportStoryAsHtml, exportStoryAsMarkdown } from '../lib/exporters';
+import {
+  exportPlanAsMarkdown,
+  exportStoryAsHtml,
+  exportStoryAsMarkdown,
+} from '../lib/exporters';
 import {
   createGeminiService,
+  normalizeGeminiError,
+  sanitizeSafeErrorMessage,
   type GeminiClientLike,
 } from '../services/geminiService';
-import { SAMPLE_DATASETS } from '../data/sampleDatasets';
+import { DEFAULT_DATASET_ID, SAMPLE_DATASETS } from '../data/sampleDatasets';
+import {
+  clearGeminiClientCache,
+  runYearAnalysisApi,
+} from '../lib/geminiClient';
 import type {
   AnalystAdjustment,
   ChatMessage,
@@ -479,6 +490,7 @@ describe('5. Thin-Evidence Reporting', () => {
     const verifiedAnalysis = verifyYearAnalysisGrounding(ungroundedAnalysis, team.chunks);
     expect(verifiedAnalysis.analysis.turningPoints[0].status).toBe('thin_evidence');
     expect(verifiedAnalysis.analysis.turningPoints[0].evidence_ids).toEqual([]);
+    expect(verifiedAnalysis.analysis.turningPoints[0].thinEvidenceReason).toMatch(/ev-t999/);
     expect(verifiedAnalysis.report.downgradedClaimCount).toBe(1);
     expect(
       verifiedAnalysis.analysis.thinEvidenceDisclosures.some((d) =>
@@ -491,7 +503,7 @@ describe('5. Thin-Evidence Reporting', () => {
       )
     ).toBe(true);
 
-    // Plan and Story claims with invalid evidenceIds also downgrade to Thin Evidence
+    // Plan and Story claims with invalid evidenceIds also downgrade to Thin Evidence with explicit reasons
     const badPlan: NextYearPlan = {
       ...team.initialPlan,
       stopDoing: [
@@ -504,6 +516,7 @@ describe('5. Thin-Evidence Reporting', () => {
     };
     const verifiedPlan = verifyNextYearPlanGrounding(badPlan, team.chunks);
     expect(verifiedPlan.plan.stopDoing[0].status).toBe('thin_evidence');
+    expect(verifiedPlan.plan.stopDoing[0].thinEvidenceReason).toMatch(/ev-nonexistent/);
 
     const badStory: ShareableStory = {
       ...team.initialStory,
@@ -519,5 +532,222 @@ describe('5. Thin-Evidence Reporting', () => {
     };
     const verifiedStory = verifyShareableStoryGrounding(badStory, team.chunks);
     expect(verifiedStory.story.slides[0].status).toBe('thin_evidence');
+    expect(verifiedStory.story.slides[0].thinEvidenceReason).toMatch(/ev-t05/);
+
+    // Uncited or mismatched chat answer carries explicit thinEvidenceReason
+    const uncitedChat = verifyChatMessageGrounding(
+      {
+        id: 'chat-uncited',
+        role: 'assistant',
+        content: 'March had strong momentum per [ev-missing-77].',
+        citedIds: ['ev-missing-77'],
+        timestamp: '2026-12-19T00:00:00Z',
+      },
+      team.chunks
+    );
+    expect(uncitedChat.message.groundingStatus).toBe('thin_evidence');
+    expect(uncitedChat.message.thinEvidenceReason).toMatch(/ev-missing-77/);
+  });
+
+  it('surfaces clean retryable errors on malformed LLM JSON without mutating existing workspace state', async () => {
+    const bundle = SAMPLE_DATASETS['solo-builder'];
+    const snapshotBefore = JSON.stringify(bundle.initialAnalysis);
+
+    const brokenJsonClient: GeminiClientLike = {
+      models: {
+        async generateContent() {
+          return { text: '{broken-json-from-llm' };
+        },
+        async generateContentStream() {
+          throw new Error('Unused');
+        },
+      },
+    };
+
+    const service = createGeminiService({
+      client: brokenJsonClient,
+      primaryModel: 'test-model',
+      fallbackModels: [],
+      maxRetriesPerModel: 2,
+      baseRetryDelayMs: 1,
+      sleep: async () => {},
+    });
+
+    await expect(
+      service.analyzeYear({
+        chunks: bundle.chunks,
+        adjustments: [],
+        reviewYear: 2026,
+        datasetLabel: bundle.label,
+      })
+    ).rejects.toThrow(/invalid JSON/i);
+
+    // Existing workspace snapshot remains completely untouched
+    expect(JSON.stringify(bundle.initialAnalysis)).toBe(snapshotBefore);
+  });
+});
+
+describe('6. Security: Secret Scrubbing, Stack-Trace Redaction & Export XSS Sanitization', () => {
+  it('redacts API keys, query credentials, bearer tokens, and stack traces from error messages', () => {
+    const rawErr = new Error(
+      'Request to https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyFakeSecretKey1234567890 failed with Bearer ya29.secretToken\n    at internalCall (/app/server.ts:42:11)\n    at processTicksAndRejections (node:internal/process/task_queues:95:5)'
+    );
+
+    const scrubbed = sanitizeSafeErrorMessage(rawErr.message);
+    expect(scrubbed).not.toContain('AIzaSyFakeSecretKey1234567890');
+    expect(scrubbed).not.toContain('ya29.secretToken');
+    expect(scrubbed).not.toContain('at internalCall');
+    expect(scrubbed).toContain('[REDACTED_KEY]');
+
+    const normalized = normalizeGeminiError(Object.assign(rawErr, { status: 503 }));
+    expect(normalized.message).not.toContain('AIzaSyFakeSecretKey1234567890');
+    expect(normalized.message).not.toContain('/app/server.ts');
+  });
+
+  it('neutralizes raw HTML/script injection and dangerous URIs in HTML and Markdown exports', () => {
+    const bundle = SAMPLE_DATASETS['solo-builder'];
+    const maliciousStory: ShareableStory = {
+      generatedAt: '2026-12-19T00:00:00Z',
+      isAiGenerated: true,
+      title: `2026 Review <script>alert('xss')</script>`,
+      subtitle: `Subtitle "quoted" 'single' <img src=x onerror=alert(1)>`,
+      audienceNote: 'Public',
+      includedChunkIds: [],
+      redactedChunkIds: [],
+      slides: [
+        {
+          id: 's-xss',
+          kicker: `<svg onload=alert(1)>`,
+          headline: `Headline <iframe src="javascript:alert(2)"></iframe>`,
+          body: `Click [here](javascript:alert(3)) or <script>fetch('https://evil.test')</script> [ev-15].`,
+          keyStat: `100% 'safe'`,
+          evidence_ids: ['ev-15'],
+        },
+      ],
+    };
+
+    const html = exportStoryAsHtml(maliciousStory, bundle.chunks);
+    expect(html).toContain(`http-equiv="Content-Security-Policy"`);
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('<img src=x');
+    expect(html).not.toContain('<svg onload');
+    expect(html).not.toContain('<iframe');
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).toContain('&#39;single&#39;');
+
+    const md = exportStoryAsMarkdown(maliciousStory, bundle.chunks);
+    expect(md).not.toContain('<script>');
+    expect(md).not.toContain('<img ');
+    expect(md).not.toContain('<iframe');
+    expect(md).not.toContain('javascript:alert');
+    expect(md).toContain('&lt;script&gt;');
+    expect(md).toContain('blocked-uri:alert(3)');
+
+    const planMd = exportPlanAsMarkdown(
+      {
+        ...bundle.initialPlan,
+        capacitySummary: `Safe summary <script>evil()</script> javascript:void(0)`,
+      },
+      `Dataset <img onerror=alert(1)>`,
+      2027
+    );
+    expect(planMd).not.toContain('<script>');
+    expect(planMd).not.toContain('<img ');
+    expect(planMd).not.toContain('javascript:void');
+  });
+});
+
+describe('7. Solo Builder Default Anchor, Chunk/LLM Deduplication & Large-Upload Cap Notices', () => {
+  it('anchors the default dataset to Solo Builder / Founder with runway, shipping, calendar, gap months, and private records', () => {
+    expect(DEFAULT_DATASET_ID).toBe('solo-builder');
+    const solo = SAMPLE_DATASETS[DEFAULT_DATASET_ID];
+    expect(solo.label).toMatch(/Solo Builder \/ Founder/i);
+
+    const sourceTypes = new Set(solo.chunks.map((c) => c.sourceType));
+    expect(sourceTypes).toEqual(
+      new Set(['journal', 'commit', 'expense', 'calendar', 'activity'])
+    );
+    expect(solo.chunks.filter((c) => c.isPrivate)).toHaveLength(4);
+
+    const coverage = computeMonthlyCoverage(solo.chunks);
+    expect(coverage.missingMonths).toEqual(['Apr', 'Oct']);
+    expect(coverage.sparseMonths).toEqual(['Jul', 'Aug']);
+  });
+
+  it('deduplicates identical evidence chunks across repeated uploads and surfaces cap/truncation notices on large files', async () => {
+    const csvContent = [
+      'Date,Title,Notes',
+      '2026-01-10,Ship Billing,Merged metering webhook',
+      '2026-01-10,Ship Billing,Merged metering webhook', // in-file duplicate
+      `2026-02-12,Long Log,${'Detailed architecture note. '.repeat(35)}`, // > 600 chars
+    ].join('\n');
+
+    const firstPass = await parseArtifactBatch([
+      { name: 'logs.csv', size: csvContent.length, text: async () => csvContent },
+    ]);
+    expect(firstPass.chunks).toHaveLength(2);
+    expect(firstPass.outcomes[0].duplicateCount).toBe(1);
+    expect(firstPass.outcomes[0].excerptTruncatedCount).toBe(1);
+    expect(firstPass.outcomes[0].warnings.some((w) => /deduplicated 1/i.test(w))).toBe(true);
+    expect(firstPass.outcomes[0].warnings.some((w) => /trimmed 1 long excerpt/i.test(w))).toBe(true);
+
+    // Uploading the exact same file again against existingChunks yields 0 new chunks
+    const secondPass = await parseArtifactBatch(
+      [{ name: 'logs.csv', size: csvContent.length, text: async () => csvContent }],
+      { existingChunks: firstPass.chunks }
+    );
+    expect(secondPass.chunks).toHaveLength(0);
+    expect(secondPass.outcomes[0].duplicateCount).toBe(3);
+
+    // Large CSV exceeding maxChunksPerFile surfaces clear cap count and warning
+    const bigRows = ['Date,Title,Notes'];
+    for (let i = 1; i <= 12; i++) {
+      bigRows.push(`2026-03-${String(i).padStart(2, '0')},Entry ${i},Unique note ${i}`);
+    }
+    const capped = parseArtifactFile('big.csv', bigRows.join('\n'), { maxChunksPerFile: 5 });
+    expect(capped.chunks).toHaveLength(5);
+    expect(capped.truncatedCount).toBe(7);
+    expect(capped.warnings.some((w) => /capped at 5 records \(7 additional/i.test(w))).toBe(true);
+
+    // Direct deduplicateEvidenceChunks disambiguates colliding IDs when content differs
+    const dedup = deduplicateEvidenceChunks(firstPass.chunks, [
+      { ...firstPass.chunks[0], title: 'Distinct Title With Same ID' },
+    ]);
+    expect(dedup.uniqueChunks).toHaveLength(1);
+    expect(dedup.uniqueChunks[0].id).not.toBe(firstPass.chunks[0].id);
+  });
+
+  it('avoids duplicate LLM network calls when inputs are unchanged', async () => {
+    clearGeminiClientCache();
+    const solo = SAMPLE_DATASETS['solo-builder'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify(solo.initialAnalysis), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    try {
+      const first = await runYearAnalysisApi({
+        chunks: solo.chunks,
+        adjustments: [],
+        reviewYear: 2026,
+        datasetLabel: solo.label,
+      });
+      const second = await runYearAnalysisApi({
+        chunks: solo.chunks,
+        adjustments: [],
+        reviewYear: 2026,
+        datasetLabel: solo.label,
+      });
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(second.analysis.executiveSynthesis.headline).toBe(
+        first.analysis.executiveSynthesis.headline
+      );
+    } finally {
+      fetchSpy.mockRestore();
+      clearGeminiClientCache();
+    }
   });
 });

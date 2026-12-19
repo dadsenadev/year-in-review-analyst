@@ -522,8 +522,42 @@ function isRawShareableStory(value: unknown): value is RawShareableStoryPayload 
   return Array.isArray(value.slides) && value.slides.length > 0;
 }
 
+/**
+ * Scrubs any accidental API keys, bearer tokens, query-string credentials,
+ * or multi-line stack frames from error messages before logging or returning to clients.
+ */
+export function sanitizeSafeErrorMessage(rawMessage: string | undefined): string {
+  if (!rawMessage) return 'Unexpected error calling Gemini API.';
+  let cleaned = String(rawMessage);
+
+  // Strip configured API key value if it ever echoed in an upstream exception
+  const configuredKey = process.env.GEMINI_API_KEY?.trim();
+  if (configuredKey && configuredKey.length >= 6) {
+    cleaned = cleaned.split(configuredKey).join('[REDACTED_KEY]');
+  }
+
+  cleaned = cleaned
+    // Strip stack trace frames
+    .replace(/\r?\n\s*at\s+[\s\S]*$/m, '')
+    // Strip Google API key patterns and query parameters
+    .replace(/AIza[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+    .replace(/([?&](?:key|api_key)=)[^&\s"']+/gi, '$1[REDACTED_KEY]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED_TOKEN]')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return 'Unexpected error calling Gemini API.';
+  return cleaned.length > 280 ? `${cleaned.slice(0, 279)}…` : cleaned;
+}
+
 export function normalizeGeminiError(err: unknown): GeminiServiceError {
-  if (err instanceof GeminiServiceError) return err;
+  if (err instanceof GeminiServiceError) {
+    return new GeminiServiceError(sanitizeSafeErrorMessage(err.message), {
+      status: err.status,
+      code: err.code,
+      retryable: err.retryable,
+    });
+  }
 
   const e = err as {
     name?: string;
@@ -539,6 +573,7 @@ export function normalizeGeminiError(err: unknown): GeminiServiceError {
       ? e.statusCode
       : 500;
   const rawMessage = e?.message || 'Unexpected error calling Gemini API.';
+  const safeMessage = sanitizeSafeErrorMessage(rawMessage);
   const lower = rawMessage.toLowerCase();
 
   if (e?.name === 'AbortError' || lower.includes('aborted')) {
@@ -546,7 +581,6 @@ export function normalizeGeminiError(err: unknown): GeminiServiceError {
       status: 499,
       code: 'ABORTED',
       retryable: false,
-      cause: err,
     });
   }
 
@@ -562,7 +596,6 @@ export function normalizeGeminiError(err: unknown): GeminiServiceError {
         status: status === 403 ? 403 : 401,
         code: 'API_KEY_ERROR',
         retryable: false,
-        cause: err,
       }
     );
   }
@@ -574,7 +607,6 @@ export function normalizeGeminiError(err: unknown): GeminiServiceError {
         status: 429,
         code: 'RATE_LIMIT',
         retryable: true,
-        cause: err,
       }
     );
   }
@@ -585,11 +617,10 @@ export function normalizeGeminiError(err: unknown): GeminiServiceError {
     lower.includes('not supported') ||
     lower.includes('unknown model')
   ) {
-    return new GeminiServiceError(rawMessage, {
+    return new GeminiServiceError(safeMessage, {
       status: 404,
       code: 'MODEL_UNAVAILABLE',
       retryable: true,
-      cause: err,
     });
   }
 
@@ -603,12 +634,21 @@ export function normalizeGeminiError(err: unknown): GeminiServiceError {
     lower.includes('fetch failed') ||
     lower.includes('overloaded');
 
-  return new GeminiServiceError(rawMessage, {
-    status,
-    code: e?.code ?? (isTransientNetwork ? 'TRANSIENT_UPSTREAM' : 'GEMINI_ERROR'),
-    retryable: isTransientNetwork,
-    cause: err,
-  });
+  return new GeminiServiceError(
+    status >= 500 && !isTransientNetwork
+      ? 'Upstream service encountered an unexpected error.'
+      : safeMessage,
+    {
+      status,
+      code:
+        typeof e?.code === 'string'
+          ? e.code
+          : isTransientNetwork
+          ? 'TRANSIENT_UPSTREAM'
+          : 'GEMINI_ERROR',
+      retryable: isTransientNetwork,
+    }
+  );
 }
 
 function defaultSleep(ms: number): Promise<void> {

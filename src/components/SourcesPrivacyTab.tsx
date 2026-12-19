@@ -103,6 +103,7 @@ export function SourcesPrivacyTab({
     try {
       const { chunks: added, outcomes } = await parseArtifactBatch(files, {
         startIndex: chunks.length,
+        existingChunks: chunks,
       });
 
       if (added.length > 0) {
@@ -322,6 +323,16 @@ export function SourcesPrivacyTab({
                                   ? `${outcome.chunks.length} chunk${outcome.chunks.length === 1 ? '' : 's'} added`
                                   : 'Import failed'}
                               </span>
+                              {outcome.truncatedCount > 0 && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-[#FEF3C7] text-[#78350F] border border-[#F59E0B] rounded">
+                                  Capped at {INGESTION_LIMITS.maxChunksPerFile} · {outcome.truncatedCount} omitted
+                                </span>
+                              )}
+                              {(outcome.duplicateCount ?? 0) > 0 && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-white/80 text-stone-800 border border-stone-300 rounded">
+                                  {outcome.duplicateCount} duplicate{outcome.duplicateCount === 1 ? '' : 's'} skipped
+                                </span>
+                              )}
                             </div>
                             {outcome.error && (
                               <p className="leading-relaxed">{outcome.error}</p>
@@ -337,16 +348,27 @@ export function SourcesPrivacyTab({
                             )}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          aria-label={`Dismiss report for ${outcome.fileName}`}
-                          onClick={() =>
-                            setFileOutcomes((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="p-0.5 opacity-70 hover:opacity-100 rounded shrink-0"
-                        >
-                          <X className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {!outcome.ok && (
+                            <button
+                              type="button"
+                              onClick={() => fileInputRef.current?.click()}
+                              className="px-2 py-1 text-[11px] font-medium bg-white border border-[#FCA5A5] text-[#991B1B] rounded hover:bg-[#FEE2E2] transition-colors whitespace-nowrap"
+                            >
+                              Retry Upload
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`Dismiss report for ${outcome.fileName}`}
+                            onClick={() =>
+                              setFileOutcomes((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="p-0.5 opacity-70 hover:opacity-100 rounded shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
                       </div>
                     </li>
                   );
@@ -568,11 +590,16 @@ export function SourcesPrivacyTab({
                         {chunk.id}
                       </button>
                     </td>
-                    <td className="py-3.5 px-3 align-top font-mono text-xs tabular-nums text-stone-600 whitespace-nowrap">
+                    <td className="py-3.5 px-3 align-top font-mono text-xs tabular-nums text-stone-700 whitespace-nowrap">
                       <div>{chunk.timestamp}</div>
                       {chunk.metadata?.missingDate && (
-                        <span className="mt-1 inline-block text-[10px] font-sans font-medium text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] px-1.5 py-0.5 rounded">
+                        <span className="mt-1 inline-block text-[10px] font-sans font-medium text-[#78350F] bg-[#FFFBEB] border border-[#F59E0B] px-1.5 py-0.5 rounded">
                           Date defaulted
+                        </span>
+                      )}
+                      {chunk.metadata?.truncated && (
+                        <span className="mt-1 ml-1 inline-block text-[10px] font-sans font-medium text-[#78350F] bg-[#FFFBEB] border border-[#F59E0B] px-1.5 py-0.5 rounded">
+                          Excerpt capped
                         </span>
                       )}
                     </td>

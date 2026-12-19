@@ -9,6 +9,7 @@ import type {
   YearAnalysis,
 } from '../types/review.ts';
 import {
+  buildThinEvidenceReason,
   extractCitedIdsFromText,
   partitionPrivacyChunks,
   sanitizeShareableStory,
@@ -111,21 +112,33 @@ export function verifyYearAnalysisGrounding(
   let extraDowngraded = 0;
   const extraDisclosures: ThinEvidenceDisclosure[] = [];
 
-  const enforceStrict = <T extends { id?: string; evidence_ids: string[]; status: ClaimStatus }>(
+  const enforceStrict = <
+    T extends {
+      id?: string;
+      evidence_ids: string[];
+      status: ClaimStatus;
+      thinEvidenceReason?: string;
+    }
+  >(
     item: T,
     label: string
   ): T => {
-    if (item.evidence_ids.length === 0 && item.status !== 'thin_evidence') {
-      extraDowngraded++;
-      extraDisclosures.push({
-        id: `disc-ungrounded-${item.id ?? label}`,
-        area: label,
-        reason: 'Downgraded to Thin Evidence because no cited evidenceIds exist in the current EvidenceChunk store.',
-        evidence_ids: [],
-      });
-      return { ...item, status: 'thin_evidence' };
+    if (item.evidence_ids.length === 0) {
+      const reason =
+        item.thinEvidenceReason ??
+        'Marked Thin Evidence: no cited evidenceIds exist in the current EvidenceChunk store.';
+      if (item.status !== 'thin_evidence') {
+        extraDowngraded++;
+        extraDisclosures.push({
+          id: `disc-ungrounded-${item.id ?? label}`,
+          area: label,
+          reason,
+          evidence_ids: [],
+        });
+      }
+      return { ...item, status: 'thin_evidence', thinEvidenceReason: reason };
     }
-    return item;
+    return { ...item, thinEvidenceReason: undefined };
   };
 
   const executiveSynthesis = enforceStrict(
@@ -178,7 +191,9 @@ export function verifyNextYearPlanGrounding(
   let downgradedClaimCount = 0;
   let verifiedClaimCount = 0;
 
-  const verifyList = <T extends MaybeAliasedEvidence & { status: ClaimStatus }>(
+  const verifyList = <
+    T extends MaybeAliasedEvidence & { status: ClaimStatus; thinEvidenceReason?: string }
+  >(
     items: T[] | undefined
   ): Array<T & { evidence_ids: string[] }> =>
     (items ?? []).map((rawItem) => {
@@ -187,10 +202,15 @@ export function verifyNextYearPlanGrounding(
       mergeUnique(strippedCitationIds, check.removedIds);
       if (check.downgraded) downgradedClaimCount++;
       if (check.validIds.length > 0) verifiedClaimCount++;
+      const nextStatus: ClaimStatus = check.validIds.length === 0 ? 'thin_evidence' : check.status;
       return {
         ...normalized,
         evidence_ids: check.validIds,
-        status: check.validIds.length === 0 ? 'thin_evidence' : check.status,
+        status: nextStatus,
+        thinEvidenceReason:
+          nextStatus === 'thin_evidence'
+            ? normalized.thinEvidenceReason ?? check.thinEvidenceReason
+            : undefined,
       };
     });
 
@@ -237,17 +257,30 @@ export function verifyShareableStoryGrounding(
   }
 
   const sanitized = sanitizeShareableStory(normalizedStory, chunks);
-  const slides = sanitized.slides.map((slide) => {
+  const slides = sanitized.slides.map((slide, idx) => {
+    const rawSlideIds = normalizedStory.slides[idx]?.evidence_ids ?? [];
+    const removedForSlide = collectInvalidIds(rawSlideIds, publicIdSet);
     const hasValidPublicCitations = slide.evidence_ids.length > 0;
     const prevStatus = slide.status ?? 'evidence_backed';
     if (!hasValidPublicCitations) {
       if (prevStatus !== 'thin_evidence') downgradedClaimCount++;
-      return { ...slide, status: 'thin_evidence' as const };
+      return {
+        ...slide,
+        status: 'thin_evidence' as const,
+        thinEvidenceReason:
+          slide.thinEvidenceReason ??
+          (removedForSlide.length > 0
+            ? `Downgraded to Thin Evidence: cited ID(s) [${removedForSlide.join(
+                ', '
+              )}] are private or absent from public EvidenceChunks.`
+            : 'Marked Thin Evidence: no public EvidenceChunk citations back this slide.'),
+      };
     }
     verifiedClaimCount++;
     return {
       ...slide,
       status: prevStatus === 'adjusted' ? ('adjusted' as const) : ('evidence_backed' as const),
+      thinEvidenceReason: undefined,
     };
   });
 
@@ -312,11 +345,17 @@ export function verifyChatMessageGrounding(
   }
 
   const citedIds = extractCitedIdsFromText(sanitizedContent, chunks);
-  const groundingStatus: ClaimStatus = message.adjustmentId
-    ? 'adjusted'
-    : citedIds.length > 0
-    ? 'evidence_backed'
-    : 'thin_evidence';
+  const groundingStatus: ClaimStatus =
+    citedIds.length === 0
+      ? 'thin_evidence'
+      : message.adjustmentId
+      ? 'adjusted'
+      : 'evidence_backed';
+
+  const thinEvidenceReason =
+    groundingStatus === 'thin_evidence'
+      ? buildThinEvidenceReason(strippedCitationIds)
+      : undefined;
 
   return {
     message: {
@@ -325,6 +364,7 @@ export function verifyChatMessageGrounding(
       citedIds,
       strippedCitationIds: strippedCitationIds.length > 0 ? strippedCitationIds : undefined,
       groundingStatus,
+      thinEvidenceReason,
     },
     report: {
       strippedCitationIds,

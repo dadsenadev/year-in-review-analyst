@@ -3,6 +3,8 @@ import { parseCsvFile, parseCsvRows, parseCsvRowsDetailed } from './csvParser';
 import { parseIcsFile } from './icsParser';
 import { parseJsonFile } from './jsonParser';
 import {
+  computeChunkContentFingerprint,
+  deduplicateEvidenceChunks,
   formatBytes,
   inferSourceType,
   normalizeTimestamp,
@@ -19,6 +21,8 @@ import {
 
 export {
   INGESTION_LIMITS,
+  computeChunkContentFingerprint,
+  deduplicateEvidenceChunks,
   formatBytes,
   inferSourceType,
   normalizeTimestamp,
@@ -64,10 +68,18 @@ export interface FileLikeInput {
 export async function parseArtifactBatch(
   files: FileLikeInput[],
   options: Omit<ParseOptions, 'fileSizeBytes'> = {}
-): Promise<{ chunks: EvidenceChunk[]; outcomes: FileParseOutcome[] }> {
+): Promise<{
+  chunks: EvidenceChunk[];
+  outcomes: FileParseOutcome[];
+  totalDuplicateCount: number;
+  totalTruncatedCount: number;
+}> {
   const opts = resolveParseOptions(options);
+  const existingChunks = options.existingChunks ?? [];
   const allChunks: EvidenceChunk[] = [];
   const outcomes: FileParseOutcome[] = [];
+  let totalDuplicateCount = 0;
+  let totalTruncatedCount = 0;
 
   for (const file of files) {
     if (file.size > opts.maxFileSizeBytes) {
@@ -83,6 +95,8 @@ export async function parseArtifactBatch(
         skippedCount: 0,
         missingDateCount: 0,
         truncatedCount: 0,
+        duplicateCount: 0,
+        excerptTruncatedCount: 0,
       });
       continue;
     }
@@ -91,20 +105,43 @@ export async function parseArtifactBatch(
       const content = await file.text();
       const result = parseArtifactFile(file.name, content, {
         ...opts,
-        startIndex: opts.startIndex + allChunks.length,
+        startIndex: opts.startIndex + existingChunks.length + allChunks.length,
         fileSizeBytes: file.size,
       });
 
-      allChunks.push(...result.chunks);
+      const { uniqueChunks, duplicateCount } = deduplicateEvidenceChunks(
+        [...existingChunks, ...allChunks],
+        result.chunks
+      );
+      const excerptTruncatedCount = uniqueChunks.filter((c) => c.metadata?.truncated).length;
+      const warnings = [...result.warnings];
+
+      if (duplicateCount > 0) {
+        warnings.push(
+          `Deduplicated ${duplicateCount} identical record(s) already present in the archive.`
+        );
+      }
+      if (excerptTruncatedCount > 0) {
+        warnings.push(
+          `Trimmed ${excerptTruncatedCount} long excerpt(s) to ${INGESTION_LIMITS.maxExcerptLength} characters.`
+        );
+      }
+
+      totalDuplicateCount += duplicateCount;
+      totalTruncatedCount += result.truncatedCount;
+      allChunks.push(...uniqueChunks);
+
       outcomes.push({
         fileName: file.name,
         fileSizeBytes: file.size,
         ok: true,
-        chunks: result.chunks,
-        warnings: result.warnings,
+        chunks: uniqueChunks,
+        warnings,
         skippedCount: result.skippedCount,
         missingDateCount: result.missingDateCount,
         truncatedCount: result.truncatedCount,
+        duplicateCount,
+        excerptTruncatedCount,
       });
     } catch (err) {
       outcomes.push({
@@ -117,9 +154,16 @@ export async function parseArtifactBatch(
         skippedCount: 0,
         missingDateCount: 0,
         truncatedCount: 0,
+        duplicateCount: 0,
+        excerptTruncatedCount: 0,
       });
     }
   }
 
-  return { chunks: allChunks, outcomes };
+  return {
+    chunks: allChunks,
+    outcomes,
+    totalDuplicateCount,
+    totalTruncatedCount,
+  };
 }

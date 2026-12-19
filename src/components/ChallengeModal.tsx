@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
 import type { AnalystAdjustment } from '../types/review';
+import { useDialogFocusTrap } from '../lib/useDialogFocusTrap';
 
 export interface ChallengeTarget {
   targetId: string;
@@ -31,12 +32,15 @@ export function ChallengeModal({
   const [rationale, setRationale] = useState('');
   const [rerunAi, setRerunAi] = useState(true);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setUserOverride('');
     setRationale('');
     setValidationError(null);
   }, [target?.targetId]);
+
+  useDialogFocusTrap(Boolean(target), dialogRef, onClose);
 
   if (!target) return null;
 
@@ -59,20 +63,25 @@ export function ChallengeModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/35 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/40 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
-      aria-label="Challenge and reshape analyst finding"
+      aria-labelledby="challenge-modal-title"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white border border-stone-200 rounded-lg overflow-hidden"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="w-full max-w-xl bg-white border border-stone-200 rounded-lg overflow-hidden focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-6 py-4 border-b border-stone-200 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="w-4 h-4 text-[#1E3A8A]" aria-hidden="true" />
-            <h2 className="font-serif text-lg font-semibold text-stone-950">
+            <h2
+              id="challenge-modal-title"
+              className="font-serif text-lg font-semibold text-stone-950"
+            >
               Challenge &amp; Reshape Finding
             </h2>
           </div>
@@ -80,7 +89,7 @@ export function ChallengeModal({
             type="button"
             onClick={onClose}
             aria-label="Close challenge modal"
-            className="p-1.5 text-stone-500 hover:text-stone-900 hover:bg-stone-100 rounded-md"
+            className="p-1.5 text-stone-600 hover:text-stone-950 hover:bg-stone-100 rounded-md"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -118,6 +127,7 @@ export function ChallengeModal({
             </div>
             <textarea
               id="challenge-override"
+              data-autofocus="true"
               rows={3}
               value={userOverride}
               onChange={(e) => setUserOverride(e.target.value)}

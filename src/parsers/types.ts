@@ -19,6 +19,7 @@ export interface ParseOptions {
   fileSizeBytes?: number;
   maxFileSizeBytes?: number;
   maxChunksPerFile?: number;
+  existingChunks?: EvidenceChunk[];
 }
 
 export interface ParseResult {
@@ -27,6 +28,8 @@ export interface ParseResult {
   skippedCount: number;
   missingDateCount: number;
   truncatedCount: number;
+  duplicateCount?: number;
+  excerptTruncatedCount?: number;
 }
 
 export interface FileParseOutcome {
@@ -39,6 +42,8 @@ export interface FileParseOutcome {
   skippedCount: number;
   missingDateCount: number;
   truncatedCount: number;
+  duplicateCount?: number;
+  excerptTruncatedCount?: number;
 }
 
 export function resolveParseOptions(

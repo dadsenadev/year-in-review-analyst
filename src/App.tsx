@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AnalystAdjustment,
   ChatMessage,
@@ -8,7 +8,8 @@ import type {
   TabId,
   WorkspaceState,
 } from './types/review';
-import { SAMPLE_DATASETS } from './data/sampleDatasets';
+import { DEFAULT_DATASET_ID, SAMPLE_DATASETS } from './data/sampleDatasets';
+import { deduplicateEvidenceChunks } from './parsers';
 import {
   applyLocalChallengeResynthesis,
   reconcileLiveResynthesis,
@@ -20,6 +21,7 @@ import {
   verifyWorkspaceGrounding,
 } from './lib/groundingVerifier';
 import {
+  clearGeminiClientCache,
   runNextYearPlanApi,
   runShareableStoryApi,
   runYearAnalysisApi,
@@ -33,11 +35,58 @@ import { NextYearPlanTab } from './components/NextYearPlanTab';
 import { ShareableStoryTab } from './components/ShareableStoryTab';
 import { EvidenceDrawer } from './components/EvidenceDrawer';
 import { ChallengeModal, type ChallengeTarget } from './components/ChallengeModal';
+import { InlineErrorBanner } from './components/EditorialBadges';
+
+interface TabErrorBoundaryProps {
+  tabKey: string;
+  children: ReactNode;
+}
+
+interface TabErrorBoundaryState {
+  errorMessage: string | null;
+}
+
+class TabErrorBoundary extends Component<TabErrorBoundaryProps, TabErrorBoundaryState> {
+  state: TabErrorBoundaryState = { errorMessage: null };
+
+  static getDerivedStateFromError(error: unknown): TabErrorBoundaryState {
+    return {
+      errorMessage:
+        error instanceof Error
+          ? error.message
+          : 'An unexpected rendering error occurred in this section.',
+    };
+  }
+
+  componentDidUpdate(prevProps: TabErrorBoundaryProps): void {
+    if (prevProps.tabKey !== this.props.tabKey && this.state.errorMessage) {
+      this.setState({ errorMessage: null });
+    }
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo): void {
+    // Isolated per tab so TopNav, other tabs, and localStorage stay intact
+  }
+
+  render(): ReactNode {
+    if (this.state.errorMessage) {
+      return (
+        <InlineErrorBanner
+          message={`Section error isolated (your saved workspace in localStorage is safe): ${this.state.errorMessage}`}
+          retryLabel="Reload Section"
+          onRetry={() => this.setState({ errorMessage: null })}
+          onDismiss={() => this.setState({ errorMessage: null })}
+        />
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const STORAGE_KEY = 'year_in_review_analyst_workspace_v1';
 
 function createInitialWorkspace(
-  datasetKey: Exclude<DatasetId, 'custom'> = 'solo-builder'
+  datasetKey: Exclude<DatasetId, 'custom'> = DEFAULT_DATASET_ID
 ): WorkspaceState {
   const bundle = SAMPLE_DATASETS[datasetKey];
   return verifyWorkspaceGrounding({
@@ -243,6 +292,7 @@ export default function App() {
 
   const handleLoadSample = (id: Exclude<DatasetId, 'custom'>) => {
     abortAllInFlight();
+    clearGeminiClientCache();
     setAnalysisError(null);
     setPlanError(null);
     setStoryError(null);
@@ -260,6 +310,7 @@ export default function App() {
 
   const handleResetDemo = () => {
     abortAllInFlight();
+    clearGeminiClientCache();
     try {
       localStorage.removeItem(STORAGE_KEY);
       sessionStorage.clear();
@@ -276,7 +327,7 @@ export default function App() {
     setLastQuestion('');
     handleCloseEvidenceDrawer();
     setChallengeTarget(null);
-    setWorkspace(createInitialWorkspace('solo-builder'));
+    setWorkspace(createInitialWorkspace(DEFAULT_DATASET_ID));
     setActiveTab('sources');
     setResetVersion((v) => v + 1);
     setResetNotice('Demo data restored — cleared saved workspace state, overrides, and active drafts.');
@@ -294,11 +345,9 @@ export default function App() {
   };
 
   const handleAddChunks = (newChunks: EvidenceChunk[]) => {
-    const existingIds = new Set(workspace.chunks.map((c) => c.id));
-    const deduped = newChunks.map((chunk, idx) =>
-      existingIds.has(chunk.id) ? { ...chunk, id: `${chunk.id}-${idx + 1}` } : chunk
-    );
-    updateChunksWithAudit([...workspace.chunks, ...deduped], 'Custom & Uploaded Archive');
+    const { uniqueChunks } = deduplicateEvidenceChunks(workspace.chunks, newChunks);
+    if (uniqueChunks.length === 0) return;
+    updateChunksWithAudit([...workspace.chunks, ...uniqueChunks], 'Custom & Uploaded Archive');
   };
 
   const handleToggleChunkPrivacy = (id: string) => {
@@ -595,14 +644,37 @@ export default function App() {
       if (analysisOutcome.status === 'fulfilled') {
         const notice = formatGroundingNotice('overview', analysisOutcome.value.report);
         if (notice) setDowngradedNotice(notice);
+      } else if (!(analysisOutcome.reason instanceof Error && analysisOutcome.reason.name === 'AbortError')) {
+        setAnalysisError(
+          analysisOutcome.reason instanceof Error
+            ? analysisOutcome.reason.message
+            : 'Live Gemini analysis failed; kept your local override applied.'
+        );
       }
+
       if (planOutcome.status === 'fulfilled') {
         const notice = formatGroundingNotice('plan', planOutcome.value.report);
         if (notice) setPlanGroundingNotice(notice);
+      } else if (!(planOutcome.reason instanceof Error && planOutcome.reason.name === 'AbortError')) {
+        setPlanError(
+          planOutcome.reason instanceof Error
+            ? planOutcome.reason.message
+            : 'Live Gemini plan update failed; kept your local override applied.'
+        );
       }
+
       if (storyOutcome.status === 'fulfilled' && storyOutcome.value) {
         const notice = formatGroundingNotice('story slide', storyOutcome.value.report);
         if (notice) setStoryGroundingNotice(notice);
+      } else if (
+        storyOutcome.status === 'rejected' &&
+        !(storyOutcome.reason instanceof Error && storyOutcome.reason.name === 'AbortError')
+      ) {
+        setStoryError(
+          storyOutcome.reason instanceof Error
+            ? storyOutcome.reason.message
+            : 'Live Gemini story update failed; kept your local override applied.'
+        );
       }
 
       setWorkspace((current) =>
@@ -686,98 +758,109 @@ export default function App() {
       )}
 
       <main
+        id="main-workspace"
         key={resetVersion}
         className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10"
       >
-        {activeTab === 'sources' && (
-          <SourcesPrivacyTab
-            datasetId={verifiedWorkspace.datasetId}
-            datasetLabel={verifiedWorkspace.datasetLabel}
-            chunks={verifiedWorkspace.chunks}
-            onLoadSample={handleLoadSample}
-            onAddChunks={handleAddChunks}
-            onToggleChunkPrivacy={handleToggleChunkPrivacy}
-            onToggleFilePrivacy={handleToggleFilePrivacy}
-            onApplyDateRangePrivacy={handleApplyDateRangePrivacy}
-            onDeleteChunk={handleDeleteChunk}
-            onInspectEvidence={handleInspectEvidence}
-            onRunAnalysis={() => void runAnalysisPass()}
-            isAnalyzing={isAnalyzing}
-          />
-        )}
+        <div
+          id={`tabpanel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`tab-${activeTab}`}
+        >
+          <TabErrorBoundary tabKey={`${activeTab}-${resetVersion}`}>
+          {activeTab === 'sources' && (
+            <SourcesPrivacyTab
+              datasetId={verifiedWorkspace.datasetId}
+              datasetLabel={verifiedWorkspace.datasetLabel}
+              chunks={verifiedWorkspace.chunks}
+              onLoadSample={handleLoadSample}
+              onAddChunks={handleAddChunks}
+              onToggleChunkPrivacy={handleToggleChunkPrivacy}
+              onToggleFilePrivacy={handleToggleFilePrivacy}
+              onApplyDateRangePrivacy={handleApplyDateRangePrivacy}
+              onDeleteChunk={handleDeleteChunk}
+              onInspectEvidence={handleInspectEvidence}
+              onRunAnalysis={() => void runAnalysisPass()}
+              isAnalyzing={isAnalyzing}
+            />
+          )}
 
-        {activeTab === 'overview' && (
-          <YearOverviewTab
-            datasetLabel={verifiedWorkspace.datasetLabel}
-            reviewYear={verifiedWorkspace.reviewYear}
-            chunks={verifiedWorkspace.chunks}
-            analysis={verifiedWorkspace.analysis}
-            adjustments={verifiedWorkspace.adjustments}
-            isAnalyzing={isAnalyzing}
-            error={analysisError}
-            downgradedNotice={downgradedNotice}
-            onRunAnalysis={() => void runAnalysisPass()}
-            onDismissError={() => setAnalysisError(null)}
-            onInspectEvidence={handleInspectEvidence}
-            onChallenge={setChallengeTarget}
-            onDeleteAdjustment={handleDeleteAdjustment}
-          />
-        )}
+          {activeTab === 'overview' && (
+            <YearOverviewTab
+              datasetLabel={verifiedWorkspace.datasetLabel}
+              reviewYear={verifiedWorkspace.reviewYear}
+              chunks={verifiedWorkspace.chunks}
+              analysis={verifiedWorkspace.analysis}
+              adjustments={verifiedWorkspace.adjustments}
+              isAnalyzing={isAnalyzing}
+              error={analysisError}
+              downgradedNotice={downgradedNotice}
+              onRunAnalysis={() => void runAnalysisPass()}
+              onDismissError={() => setAnalysisError(null)}
+              onInspectEvidence={handleInspectEvidence}
+              onChallenge={setChallengeTarget}
+              onDeleteAdjustment={handleDeleteAdjustment}
+            />
+          )}
 
-        {activeTab === 'chat' && (
-          <AskChallengeTab
-            chunks={verifiedWorkspace.chunks}
-            adjustments={verifiedWorkspace.adjustments}
-            messages={verifiedWorkspace.chatMessages}
-            suggestedQuestions={suggestedQuestions}
-            isStreaming={isStreamingChat}
-            error={chatError}
-            onSendMessage={(q) => void handleSendChat(q)}
-            onRetryLast={() => {
-              if (lastQuestion) void handleSendChat(lastQuestion);
-            }}
-            onDismissError={() => setChatError(null)}
-            onClearChat={() =>
-              setWorkspace((prev) => ({ ...prev, chatMessages: [] }))
-            }
-            onInspectEvidence={handleInspectEvidence}
-            onChallenge={setChallengeTarget}
-            onDeleteAdjustment={handleDeleteAdjustment}
-          />
-        )}
+          {activeTab === 'chat' && (
+            <AskChallengeTab
+              chunks={verifiedWorkspace.chunks}
+              adjustments={verifiedWorkspace.adjustments}
+              messages={verifiedWorkspace.chatMessages}
+              suggestedQuestions={suggestedQuestions}
+              isStreaming={isStreamingChat}
+              error={chatError}
+              onSendMessage={(q) => void handleSendChat(q)}
+              onRetryLast={() => {
+                if (lastQuestion) void handleSendChat(lastQuestion);
+              }}
+              onDismissError={() => setChatError(null)}
+              onClearChat={() =>
+                setWorkspace((prev) => ({ ...prev, chatMessages: [] }))
+              }
+              onInspectEvidence={handleInspectEvidence}
+              onChallenge={setChallengeTarget}
+              onDeleteAdjustment={handleDeleteAdjustment}
+            />
+          )}
 
-        {activeTab === 'plan' && (
-          <NextYearPlanTab
-            datasetLabel={verifiedWorkspace.datasetLabel}
-            reviewYear={verifiedWorkspace.reviewYear}
-            plan={verifiedWorkspace.plan}
-            isGenerating={isGeneratingPlan}
-            error={planError}
-            groundingNotice={planGroundingNotice}
-            onUpdatePlan={(nextPlan: NextYearPlan) =>
-              setWorkspace((prev) => ({ ...prev, plan: nextPlan }))
-            }
-            onRegeneratePlan={(cap) => void handleRegeneratePlan(cap)}
-            onDismissError={() => setPlanError(null)}
-            onInspectEvidence={handleInspectEvidence}
-            onChallenge={setChallengeTarget}
-          />
-        )}
+          {activeTab === 'plan' && (
+            <NextYearPlanTab
+              datasetLabel={verifiedWorkspace.datasetLabel}
+              reviewYear={verifiedWorkspace.reviewYear}
+              plan={verifiedWorkspace.plan}
+              adjustments={verifiedWorkspace.adjustments}
+              isGenerating={isGeneratingPlan}
+              error={planError}
+              groundingNotice={planGroundingNotice}
+              onUpdatePlan={(nextPlan: NextYearPlan) =>
+                setWorkspace((prev) => ({ ...prev, plan: nextPlan }))
+              }
+              onRegeneratePlan={(cap) => void handleRegeneratePlan(cap)}
+              onDismissError={() => setPlanError(null)}
+              onInspectEvidence={handleInspectEvidence}
+              onChallenge={setChallengeTarget}
+            />
+          )}
 
-        {activeTab === 'story' && (
-          <ShareableStoryTab
-            reviewYear={verifiedWorkspace.reviewYear}
-            chunks={verifiedWorkspace.chunks}
-            story={verifiedWorkspace.story}
-            isGenerating={isGeneratingStory}
-            error={storyError}
-            groundingNotice={storyGroundingNotice}
-            onGenerateStory={() => void handleGenerateStory()}
-            onDismissError={() => setStoryError(null)}
-            onInspectEvidence={handleInspectEvidence}
-            onChallenge={setChallengeTarget}
-          />
-        )}
+          {activeTab === 'story' && (
+            <ShareableStoryTab
+              reviewYear={verifiedWorkspace.reviewYear}
+              chunks={verifiedWorkspace.chunks}
+              story={verifiedWorkspace.story}
+              adjustments={verifiedWorkspace.adjustments}
+              isGenerating={isGeneratingStory}
+              error={storyError}
+              groundingNotice={storyGroundingNotice}
+              onGenerateStory={() => void handleGenerateStory()}
+              onDismissError={() => setStoryError(null)}
+              onInspectEvidence={handleInspectEvidence}
+              onChallenge={setChallengeTarget}
+            />
+          )}
+          </TabErrorBoundary>
+        </div>
       </main>
 
       <footer className="border-t border-stone-200 bg-white">

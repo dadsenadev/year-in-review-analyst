@@ -12,9 +12,9 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
-import type { EvidenceChunk, ShareableStory } from '../types/review';
+import type { AnalystAdjustment, EvidenceChunk, ShareableStory } from '../types/review';
 import { partitionPrivacyChunks, sanitizeShareableStory } from '../lib/evidenceValidation';
-import { auditStoryPrivacy } from '../lib/privacyAudit';
+import { auditStoryPrivacy, filterPublicAdjustmentsForStory } from '../lib/privacyAudit';
 import {
   exportStoryAsHtml,
   exportStoryAsMarkdown,
@@ -22,11 +22,13 @@ import {
 } from '../lib/exporters';
 import type { ChallengeTarget } from './ChallengeModal';
 import {
+  AdjustmentCascadeBanner,
   AdjustmentDiffView,
   CitationList,
   InlineErrorBanner,
   PrivateBadge,
   StatusBadge,
+  ThinEvidenceCallout,
 } from './EditorialBadges';
 import { PrivacyVerificationDrawer } from './PrivacyVerificationDrawer';
 
@@ -34,6 +36,7 @@ interface ShareableStoryTabProps {
   reviewYear: number;
   chunks: EvidenceChunk[];
   story: ShareableStory | null;
+  adjustments?: AnalystAdjustment[];
   isGenerating: boolean;
   error: string | null;
   groundingNotice?: string | null;
@@ -47,6 +50,7 @@ export function ShareableStoryTab({
   reviewYear,
   chunks,
   story,
+  adjustments = [],
   isGenerating,
   error,
   groundingNotice,
@@ -61,6 +65,10 @@ export function ShareableStoryTab({
   const [copiedMode, setCopiedMode] = useState<'md' | 'html' | null>(null);
 
   const { publicChunks, privateChunks } = partitionPrivacyChunks(chunks);
+  const safePublicAdjustments = useMemo(
+    () => filterPublicAdjustmentsForStory(adjustments, chunks),
+    [adjustments, chunks]
+  );
 
   // Defense-in-depth: strictly sanitize story right before rendering cards and exporting
   const safeStory = useMemo(
@@ -129,6 +137,8 @@ export function ShareableStoryTab({
           <span>{groundingNotice}</span>
         </div>
       )}
+
+      <AdjustmentCascadeBanner surface="story" adjustments={safePublicAdjustments} />
 
       {/* Header */}
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-6 border-b border-stone-200">
@@ -367,6 +377,10 @@ export function ShareableStoryTab({
                   {activeSlide.body}
                 </p>
 
+                {activeSlide.status === 'thin_evidence' && (
+                  <ThinEvidenceCallout reason={activeSlide.thinEvidenceReason} />
+                )}
+
                 {activeSlide.adjustmentNote && (
                   <AdjustmentDiffView
                     before={activeSlide.previousClaim}
@@ -446,6 +460,11 @@ export function ShareableStoryTab({
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-stone-500">
                       <span>{String(idx + 1).padStart(2, '0')} · {slide.kicker}</span>
+                      {slide.status === 'adjusted' && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-sans font-medium text-[#1E3A8A] bg-[#EFF6FF] border border-[#BFDBFE] rounded">
+                          Adjusted by You
+                        </span>
+                      )}
                     </div>
                     <p className="mt-1 text-xs font-semibold text-stone-900 line-clamp-2">
                       {slide.headline}

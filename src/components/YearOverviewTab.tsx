@@ -25,6 +25,7 @@ import {
   CrossSurfaceDiffList,
   InlineErrorBanner,
   StatusBadge,
+  ThinEvidenceCallout,
 } from './EditorialBadges';
 
 interface YearOverviewTabProps {
@@ -60,22 +61,32 @@ export function YearOverviewTab({
 }: YearOverviewTabProps) {
   if (!analysis) {
     return (
-      <div className="bg-white border border-stone-200 rounded-md p-10 text-center max-w-xl mx-auto my-12">
-        <h1 className="font-serif text-2xl font-semibold text-stone-950">
-          Ready to Analyze Your {reviewYear} Evidence
-        </h1>
-        <p className="mt-2 text-sm text-stone-600">
-          You have {chunks.length} evidence records loaded. Run Gemini analysis to surface turning points, blind spots, and thin-evidence gaps.
-        </p>
-        <button
-          type="button"
-          onClick={onRunAnalysis}
-          disabled={isAnalyzing || chunks.length === 0}
-          className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#1E3A8A] rounded-md hover:bg-[#1E40AF] disabled:opacity-50"
-        >
-          <RefreshCw className={`w-4 h-4 ${isAnalyzing ? 'animate-spin' : ''}`} aria-hidden="true" />
-          {isAnalyzing ? 'Running Gemini Analysis…' : 'Run Gemini Analysis'}
-        </button>
+      <div className="space-y-6">
+        {error && (
+          <InlineErrorBanner
+            message={error}
+            onRetry={onRunAnalysis}
+            onDismiss={onDismissError}
+            retryLabel="Retry Analysis"
+          />
+        )}
+        <div className="bg-white border border-stone-200 rounded-md p-10 text-center max-w-xl mx-auto my-12">
+          <h1 className="font-serif text-2xl font-semibold text-stone-950">
+            Ready to Analyze Your {reviewYear} Evidence
+          </h1>
+          <p className="mt-2 text-sm text-stone-600">
+            You have {chunks.length} evidence records loaded. Run Gemini analysis to surface turning points, blind spots, and thin-evidence gaps.
+          </p>
+          <button
+            type="button"
+            onClick={onRunAnalysis}
+            disabled={isAnalyzing || chunks.length === 0}
+            className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#1E3A8A] rounded-md hover:bg-[#1E40AF] disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${isAnalyzing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            {isAnalyzing ? 'Running Gemini Analysis…' : 'Run Gemini Analysis'}
+          </button>
+        </div>
       </div>
     );
   }
@@ -138,6 +149,10 @@ export function YearOverviewTab({
             <p className="text-base leading-relaxed text-stone-800 max-w-prose">
               {synth.narrative}
             </p>
+
+            {synth.status === 'thin_evidence' && (
+              <ThinEvidenceCallout reason={synth.thinEvidenceReason} />
+            )}
 
             {synth.adjustmentNote && (
               <AdjustmentDiffView
@@ -312,6 +327,10 @@ export function YearOverviewTab({
                 </h3>
                 <p className="text-sm text-stone-700 leading-relaxed">{tp.summary}</p>
 
+                {tp.status === 'thin_evidence' && (
+                  <ThinEvidenceCallout reason={tp.thinEvidenceReason} />
+                )}
+
                 {tp.adjustmentNote && (
                   <AdjustmentDiffView
                     before={tp.previousClaim}
@@ -374,6 +393,10 @@ export function YearOverviewTab({
                   {pt.title}
                 </h3>
                 <p className="text-sm text-stone-700 leading-relaxed">{pt.detail}</p>
+
+                {pt.status === 'thin_evidence' && (
+                  <ThinEvidenceCallout reason={pt.thinEvidenceReason} />
+                )}
 
                 {pt.adjustmentNote && (
                   <AdjustmentDiffView
@@ -450,6 +473,10 @@ export function YearOverviewTab({
                     <p className="mt-0.5 text-stone-700 leading-relaxed">{bs.consequence}</p>
                   </div>
                 </div>
+
+                {bs.status === 'thin_evidence' && (
+                  <ThinEvidenceCallout reason={bs.thinEvidenceReason} />
+                )}
 
                 {bs.adjustmentNote && (
                   <AdjustmentDiffView

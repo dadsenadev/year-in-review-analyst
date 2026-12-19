@@ -1,8 +1,43 @@
+# Dependencies
 node_modules/
+
+# Build artifacts & bundles
 build/
 dist/
+server.js
+server.js.map
+*.tgz
+*.tar.gz
+
+# Caches, TypeScript & test artifacts
+.vite/
+.vitest/
+.cache/
+.parcel-cache/
+.turbo/
+*.tsbuildinfo
 coverage/
-.DS_Store
+playwright-report/
+test-results/
+.playwright-cli/
+.aistudio/
+
+# Local databases & SQLite journals
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Logs & OS metadata
 *.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Environment secrets (keep .env.example tracked)
+.env
+.env.*
 .env*
 !.env.example

@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  AnalystAdjustment,
   ConcreteBet,
   NextYearPlan,
   PlanAssumption,
@@ -24,16 +25,19 @@ import {
 } from '../lib/exporters';
 import type { ChallengeTarget } from './ChallengeModal';
 import {
+  AdjustmentCascadeBanner,
   AdjustmentDiffView,
   CitationList,
   InlineErrorBanner,
   StatusBadge,
+  ThinEvidenceCallout,
 } from './EditorialBadges';
 
 interface NextYearPlanTabProps {
   datasetLabel: string;
   reviewYear: number;
   plan: NextYearPlan | null;
+  adjustments?: AnalystAdjustment[];
   isGenerating: boolean;
   error: string | null;
   groundingNotice?: string | null;
@@ -42,6 +46,10 @@ interface NextYearPlanTabProps {
   onDismissError: () => void;
   onInspectEvidence: (id: string, groupIds?: string[], claimContext?: string) => void;
   onChallenge?: (target: ChallengeTarget) => void;
+}
+
+function AlignmentCascadePreview({ adjustments }: { adjustments: AnalystAdjustment[] }) {
+  return <AdjustmentCascadeBanner surface="plan" adjustments={adjustments} />;
 }
 
 function getCapacityBand(level: number): string {
@@ -54,6 +62,7 @@ export function NextYearPlanTab({
   datasetLabel,
   reviewYear,
   plan,
+  adjustments = [],
   isGenerating,
   error,
   groundingNotice,
@@ -75,22 +84,33 @@ export function NextYearPlanTab({
 
   if (!plan) {
     return (
-      <div className="bg-white border border-stone-200 rounded-md p-10 text-center max-w-xl mx-auto my-12">
-        <h1 className="font-serif text-2xl font-semibold text-stone-950">
-          Build Your Evidence-Backed {nextYear} Plan
-        </h1>
-        <p className="mt-2 text-sm text-stone-600">
-          Convert verified findings and overrides into quarterly themes, concrete bets, and stop-doing guardrails.
-        </p>
-        <button
-          type="button"
-          onClick={() => onRegeneratePlan(sliderValue)}
-          disabled={isGenerating}
-          className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#1E3A8A] rounded-md hover:bg-[#1E40AF] disabled:opacity-50"
-        >
-          <RefreshCw className={`w-4 h-4 ${isGenerating ? 'animate-spin' : ''}`} aria-hidden="true" />
-          {isGenerating ? 'Generating Plan…' : `Generate ${nextYear} Plan with Gemini`}
-        </button>
+      <div className="space-y-6">
+        {error && (
+          <InlineErrorBanner
+            message={error}
+            onRetry={() => onRegeneratePlan(sliderValue)}
+            onDismiss={onDismissError}
+            retryLabel="Retry Plan Generation"
+          />
+        )}
+        <AlignmentCascadePreview adjustments={adjustments} />
+        <div className="bg-white border border-stone-200 rounded-md p-10 text-center max-w-xl mx-auto my-12">
+          <h1 className="font-serif text-2xl font-semibold text-stone-950">
+            Build Your Evidence-Backed {nextYear} Plan
+          </h1>
+          <p className="mt-2 text-sm text-stone-600">
+            Convert verified findings and overrides into quarterly themes, concrete bets, and stop-doing guardrails.
+          </p>
+          <button
+            type="button"
+            onClick={() => onRegeneratePlan(sliderValue)}
+            disabled={isGenerating}
+            className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#1E3A8A] rounded-md hover:bg-[#1E40AF] disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${isGenerating ? 'animate-spin' : ''}`} aria-hidden="true" />
+            {isGenerating ? 'Generating Plan…' : `Generate ${nextYear} Plan with Gemini`}
+          </button>
+        </div>
       </div>
     );
   }
@@ -194,6 +214,8 @@ export function NextYearPlanTab({
           <span>{groundingNotice}</span>
         </div>
       )}
+
+      <AdjustmentCascadeBanner surface="plan" adjustments={adjustments} />
 
       {/* Header & Exports */}
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-stone-200">
@@ -317,6 +339,9 @@ export function NextYearPlanTab({
                         {q.theme}
                       </h3>
                       <p className="text-xs text-stone-700 leading-relaxed">{q.focus}</p>
+                      {q.status === 'thin_evidence' && (
+                        <ThinEvidenceCallout reason={q.thinEvidenceReason} />
+                      )}
                       {q.adjustmentNote && (
                         <AdjustmentDiffView
                           before={q.previousClaim}
@@ -431,6 +456,9 @@ export function NextYearPlanTab({
                         Target Metric: {bet.metric}
                       </p>
                       <p className="text-sm text-stone-700 leading-relaxed">{bet.rationale}</p>
+                      {bet.status === 'thin_evidence' && (
+                        <ThinEvidenceCallout reason={bet.thinEvidenceReason} />
+                      )}
                       {bet.adjustmentNote && (
                         <AdjustmentDiffView
                           before={bet.previousClaim}
@@ -528,6 +556,9 @@ export function NextYearPlanTab({
                     <>
                       <h3 className="text-sm font-semibold text-stone-950">{item.habit}</h3>
                       <p className="text-xs text-stone-700 leading-relaxed">{item.whyStop}</p>
+                      {item.status === 'thin_evidence' && (
+                        <ThinEvidenceCallout reason={item.thinEvidenceReason} />
+                      )}
                       {item.adjustmentNote && (
                         <AdjustmentDiffView
                           before={item.previousClaim}
@@ -600,6 +631,16 @@ export function NextYearPlanTab({
                       <p className="text-xs text-stone-700 leading-relaxed">
                         <strong>Guardrail:</strong> {r.mitigation}
                       </p>
+                      {r.status === 'thin_evidence' && (
+                        <ThinEvidenceCallout reason={r.thinEvidenceReason} />
+                      )}
+                      {r.adjustmentNote && (
+                        <AdjustmentDiffView
+                          before={r.previousClaim}
+                          after={r.mitigation}
+                          note={r.adjustmentNote}
+                        />
+                      )}
                     </>
                   )}
                   <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
@@ -661,6 +702,16 @@ export function NextYearPlanTab({
                       <p className="text-xs text-stone-700 leading-relaxed">
                         <strong>Check-in:</strong> {a.verificationCheck}
                       </p>
+                      {a.status === 'thin_evidence' && (
+                        <ThinEvidenceCallout reason={a.thinEvidenceReason} />
+                      )}
+                      {a.adjustmentNote && (
+                        <AdjustmentDiffView
+                          before={a.previousClaim}
+                          after={a.verificationCheck}
+                          note={a.adjustmentNote}
+                        />
+                      )}
                     </>
                   )}
                   <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
