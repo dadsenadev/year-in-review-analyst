@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   Download,
@@ -54,6 +54,12 @@ export function NextYearPlanTab({
   const nextYear = reviewYear + 1;
   const [sliderValue, setSliderValue] = useState<number>(plan?.capacityLevel ?? 65);
   const [editingId, setEditingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof plan?.capacityLevel === 'number') {
+      setSliderValue(plan.capacityLevel);
+    }
+  }, [plan?.capacityLevel]);
 
   if (!plan) {
     return (

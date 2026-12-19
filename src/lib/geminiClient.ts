@@ -13,14 +13,130 @@ import {
   validateYearAnalysis,
 } from './evidenceValidation';
 
+const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const MAX_CLIENT_ATTEMPTS = 2;
+const RETRY_DELAY_MS = 450;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function parseErrorResponse(res: Response): Promise<string> {
-  try {
-    const data = (await res.json()) as { error?: string };
-    if (data?.error) return data.error;
-  } catch {
-    // fallback below
+  const rawText = await res.text().catch(() => '');
+  const trimmed = rawText.trim();
+  if (trimmed) {
+    try {
+      const data = JSON.parse(trimmed) as { error?: string; message?: string };
+      if (typeof data?.error === 'string' && data.error.trim()) return data.error;
+      if (typeof data?.message === 'string' && data.message.trim()) return data.message;
+    } catch {
+      // Non-JSON error body (e.g. reverse proxy HTML or plain text)
+      if (!/^<!doctype|^<html/i.test(trimmed)) {
+        return trimmed.slice(0, 240);
+      }
+    }
   }
   return `Request failed with status ${res.status}.`;
+}
+
+async function parseJsonHttpResponse<T>(res: Response, label: string): Promise<T> {
+  const rawText = await res.text();
+  const trimmed = rawText.replace(/^\uFEFF/, '').trim();
+  if (!trimmed) {
+    throw new Error(`Received an empty response for ${label}.`);
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch (err) {
+    if (/^<!doctype|^<html/i.test(trimmed)) {
+      throw new Error(
+        `Server returned an HTML page instead of JSON for ${label}. Verify the backend API server is running.`
+      );
+    }
+    throw new Error(
+      `Failed to parse JSON response for ${label}: ${
+        err instanceof Error ? err.message : 'Invalid JSON'
+      }`
+    );
+  }
+}
+
+async function postJsonWithRetry<T>(
+  url: string,
+  body: unknown,
+  label: string,
+  signal?: AbortSignal
+): Promise<T> {
+  let lastError: Error | null = null;
+
+  for (let attempt = 1; attempt <= MAX_CLIENT_ATTEMPTS; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+      });
+
+      if (!res.ok) {
+        const message = await parseErrorResponse(res);
+        const err = new Error(message);
+        if (TRANSIENT_HTTP_STATUSES.has(res.status) && attempt < MAX_CLIENT_ATTEMPTS) {
+          lastError = err;
+          await sleep(RETRY_DELAY_MS * attempt);
+          continue;
+        }
+        throw err;
+      }
+
+      return await parseJsonHttpResponse<T>(res, label);
+    } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
+      const isNetworkFailure = err instanceof TypeError;
+      if (isNetworkFailure && attempt < MAX_CLIENT_ATTEMPTS) {
+        lastError = err;
+        await sleep(RETRY_DELAY_MS * attempt);
+        continue;
+      }
+      throw err instanceof Error ? err : new Error(`Unexpected error during ${label}.`);
+    }
+  }
+
+  throw lastError ?? new Error(`Request failed for ${label}.`);
+}
+
+export interface SseFramePayload {
+  text?: string;
+  error?: string;
+  done?: boolean;
+  modelUsed?: string;
+}
+
+/**
+ * Safely extracts and parses SSE `data:` payloads from a single event block.
+ * Supports LF/CRLF line endings, multi-line `data:` frames, and optional whitespace after `data:`.
+ */
+export function parseSseEventBlock(block: string): SseFramePayload | null {
+  const dataLines = block
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trimStart());
+
+  if (dataLines.length === 0) return null;
+  const jsonStr = dataLines.join('\n').trim();
+  if (!jsonStr || jsonStr === '[DONE]') return { done: true };
+
+  try {
+    const parsed = JSON.parse(jsonStr) as unknown;
+    if (!parsed || typeof parsed !== 'object') {
+      return null;
+    }
+    return parsed as SseFramePayload;
+  } catch {
+    throw new Error('Received a malformed streaming payload from the analyst server.');
+  }
 }
 
 export async function runYearAnalysisApi(params: {
@@ -28,16 +144,19 @@ export async function runYearAnalysisApi(params: {
   adjustments: AnalystAdjustment[];
   reviewYear: number;
   datasetLabel: string;
+  signal?: AbortSignal;
 }): Promise<{ analysis: YearAnalysis; downgradedCount: number }> {
-  const res = await fetch('/api/gemini/analyze', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  if (!res.ok) {
-    throw new Error(await parseErrorResponse(res));
-  }
-  const raw = (await res.json()) as YearAnalysis;
+  const raw = await postJsonWithRetry<YearAnalysis>(
+    '/api/gemini/analyze',
+    {
+      chunks: params.chunks,
+      adjustments: params.adjustments,
+      reviewYear: params.reviewYear,
+      datasetLabel: params.datasetLabel,
+    },
+    'Year Overview Analysis',
+    params.signal
+  );
   return validateYearAnalysis(raw, params.chunks);
 }
 
@@ -48,16 +167,21 @@ export async function runNextYearPlanApi(params: {
   capacityLevel: number;
   reviewYear: number;
   datasetLabel: string;
+  signal?: AbortSignal;
 }): Promise<NextYearPlan> {
-  const res = await fetch('/api/gemini/plan', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  if (!res.ok) {
-    throw new Error(await parseErrorResponse(res));
-  }
-  const raw = (await res.json()) as NextYearPlan;
+  const raw = await postJsonWithRetry<NextYearPlan>(
+    '/api/gemini/plan',
+    {
+      chunks: params.chunks,
+      analysis: params.analysis,
+      adjustments: params.adjustments,
+      capacityLevel: params.capacityLevel,
+      reviewYear: params.reviewYear,
+      datasetLabel: params.datasetLabel,
+    },
+    'Next-Year Plan',
+    params.signal
+  );
   return validateNextYearPlan(raw, params.chunks);
 }
 
@@ -66,6 +190,7 @@ export async function runShareableStoryApi(params: {
   adjustments: AnalystAdjustment[];
   reviewYear: number;
   datasetLabel: string;
+  signal?: AbortSignal;
 }): Promise<ShareableStory> {
   // Strictly exclude private chunks BEFORE sending anything over the wire
   const { publicChunks, privateChunks } = partitionPrivacyChunks(params.chunks);
@@ -75,21 +200,18 @@ export async function runShareableStoryApi(params: {
     );
   }
 
-  const res = await fetch('/api/gemini/story', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const raw = await postJsonWithRetry<ShareableStory>(
+    '/api/gemini/story',
+    {
       publicChunks,
       adjustments: params.adjustments,
       reviewYear: params.reviewYear,
       datasetLabel: params.datasetLabel,
       redactedCount: privateChunks.length,
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(await parseErrorResponse(res));
-  }
-  const raw = (await res.json()) as ShareableStory;
+    },
+    'Shareable Story',
+    params.signal
+  );
   return sanitizeShareableStory(raw, params.chunks);
 }
 
@@ -100,6 +222,7 @@ export async function streamAnalystChatApi(params: {
   adjustments: AnalystAdjustment[];
   reviewYear: number;
   onToken: (delta: string) => void;
+  signal?: AbortSignal;
 }): Promise<string> {
   const res = await fetch('/api/gemini/chat', {
     method: 'POST',
@@ -111,10 +234,18 @@ export async function streamAnalystChatApi(params: {
       adjustments: params.adjustments,
       reviewYear: params.reviewYear,
     }),
+    signal: params.signal,
   });
 
   if (!res.ok) {
     throw new Error(await parseErrorResponse(res));
+  }
+
+  const contentType = res.headers.get('content-type') ?? '';
+  if (contentType.includes('text/html')) {
+    throw new Error(
+      'Server returned HTML instead of a chat stream. Verify the backend API server is running.'
+    );
   }
 
   const reader = res.body?.getReader();
@@ -126,30 +257,41 @@ export async function streamAnalystChatApi(params: {
   let buffer = '';
   let fullText = '';
 
+  const processBlock = (block: string) => {
+    const payload = parseSseEventBlock(block);
+    if (!payload) return;
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    if (payload.text) {
+      fullText += payload.text;
+      params.onToken(payload.text);
+    }
+  };
+
   while (true) {
     const { value, done } = await reader.read();
-    if (done) break;
+    if (done) {
+      buffer += decoder.decode();
+      break;
+    }
     buffer += decoder.decode(value, { stream: true });
 
-    const events = buffer.split('\n\n');
+    const events = buffer.split(/\r?\n\r?\n/);
     buffer = events.pop() ?? '';
 
-    for (const chunk of events) {
-      const line = chunk
-        .split('\n')
-        .find((l) => l.startsWith('data: '));
-      if (!line) continue;
-      const jsonStr = line.slice(6).trim();
-      if (!jsonStr) continue;
-      const payload = JSON.parse(jsonStr) as { text?: string; error?: string; done?: boolean };
-      if (payload.error) {
-        throw new Error(payload.error);
-      }
-      if (payload.text) {
-        fullText += payload.text;
-        params.onToken(payload.text);
-      }
+    for (const block of events) {
+      processBlock(block);
     }
+  }
+
+  // Flush any trailing SSE frame that didn't end with a double newline
+  if (buffer.trim()) {
+    processBlock(buffer);
+  }
+
+  if (!fullText.trim()) {
+    throw new Error('The analyst stream ended without returning a response.');
   }
 
   return fullText;

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
 import type { AnalystAdjustment } from '../types/review';
 
@@ -31,6 +31,12 @@ export function ChallengeModal({
   const [rationale, setRationale] = useState('');
   const [rerunAi, setRerunAi] = useState(true);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setUserOverride('');
+    setRationale('');
+    setValidationError(null);
+  }, [target?.targetId]);
 
   if (!target) return null;
 

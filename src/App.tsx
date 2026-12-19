@@ -52,13 +52,77 @@ function loadSavedWorkspace(): WorkspaceState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createInitialWorkspace('solo-builder');
-    const parsed = JSON.parse(raw) as WorkspaceState;
-    if (!parsed || !Array.isArray(parsed.chunks)) {
+    const parsed = JSON.parse(raw) as Partial<WorkspaceState> | null;
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.chunks)) {
       return createInitialWorkspace('solo-builder');
     }
+
+    const fallback = createInitialWorkspace('solo-builder');
+    const chunks = parsed.chunks.filter(
+      (c): c is EvidenceChunk =>
+        Boolean(c) &&
+        typeof c === 'object' &&
+        typeof c.id === 'string' &&
+        typeof c.title === 'string' &&
+        typeof c.excerpt === 'string'
+    );
+    const adjustments = Array.isArray(parsed.adjustments) ? parsed.adjustments : [];
+
+    // Recover cleanly if a previous tab reload happened mid-chat-stream
+    const chatMessages = Array.isArray(parsed.chatMessages)
+      ? parsed.chatMessages
+          .filter(
+            (m): m is ChatMessage =>
+              Boolean(m) &&
+              typeof m === 'object' &&
+              typeof m.id === 'string' &&
+              (m.role === 'user' || m.role === 'assistant') &&
+              typeof m.content === 'string' &&
+              !(m.isStreaming && m.content.trim().length === 0)
+          )
+          .map((m) =>
+            m.isStreaming
+              ? {
+                  ...m,
+                  isStreaming: false,
+                  citedIds: extractCitedIdsFromText(m.content, chunks),
+                }
+              : m
+          )
+      : [];
+
+    const datasetId: DatasetId =
+      parsed.datasetId === 'solo-builder' ||
+      parsed.datasetId === 'engineering-team' ||
+      parsed.datasetId === 'custom'
+        ? parsed.datasetId
+        : fallback.datasetId;
+
     return {
-      ...parsed,
-      story: parsed.story ? sanitizeShareableStory(parsed.story, parsed.chunks) : null,
+      datasetId,
+      datasetLabel:
+        typeof parsed.datasetLabel === 'string' && parsed.datasetLabel.trim()
+          ? parsed.datasetLabel
+          : fallback.datasetLabel,
+      reviewYear:
+        typeof parsed.reviewYear === 'number' && Number.isFinite(parsed.reviewYear)
+          ? parsed.reviewYear
+          : fallback.reviewYear,
+      chunks,
+      adjustments,
+      analysis:
+        parsed.analysis && typeof parsed.analysis === 'object'
+          ? validateYearAnalysis(parsed.analysis, chunks).analysis
+          : null,
+      plan:
+        parsed.plan && typeof parsed.plan === 'object'
+          ? validateNextYearPlan(parsed.plan, chunks)
+          : null,
+      story:
+        parsed.story && typeof parsed.story === 'object'
+          ? sanitizeShareableStory(parsed.story, chunks)
+          : null,
+      chatMessages,
     };
   } catch {
     return createInitialWorkspace('solo-builder');
@@ -304,12 +368,20 @@ export default function App() {
       setChatError(
         err instanceof Error ? err.message : 'Chat stream interrupted while contacting Gemini.'
       );
-      // Remove empty placeholder if nothing streamed
+      // Remove empty placeholder if nothing streamed, and finalize any partial message
       setWorkspace((prev) => ({
         ...prev,
-        chatMessages: prev.chatMessages.filter(
-          (m) => !(m.id === assistantId && m.content.trim().length === 0)
-        ),
+        chatMessages: prev.chatMessages
+          .filter((m) => !(m.id === assistantId && m.content.trim().length === 0))
+          .map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  isStreaming: false,
+                  citedIds: extractCitedIdsFromText(m.content, prev.chunks),
+                }
+              : m
+          ),
       }));
     } finally {
       setIsStreamingChat(false);

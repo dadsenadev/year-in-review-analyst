@@ -106,10 +106,20 @@ export function validateYearAnalysis(
   let downgradedCount = 0;
   const extraDisclosures: ThinEvidenceDisclosure[] = [];
 
+  const rawSynth = analysis?.executiveSynthesis ?? {
+    headline: 'Annual Evidence Synthesis',
+    narrative: 'Insufficient structured summary returned from analysis.',
+    confidenceScore: 0,
+    confidenceRationale: 'No confidence rationale provided.',
+    coverageSummary: `${chunks.length} uploaded artifact(s).`,
+    evidence_ids: [],
+    status: 'thin_evidence' as const,
+  };
+
   const synthCheck = validateCitationList(
-    analysis.executiveSynthesis.evidence_ids,
+    rawSynth.evidence_ids,
     validIds,
-    analysis.executiveSynthesis.status
+    rawSynth.status
   );
   if (synthCheck.downgraded) downgradedCount++;
 
@@ -202,7 +212,8 @@ export function validateYearAnalysis(
     analysis: {
       ...analysis,
       executiveSynthesis: {
-        ...analysis.executiveSynthesis,
+        ...rawSynth,
+        confidenceScore: clampScore(rawSynth.confidenceScore),
         evidence_ids: synthCheck.validIds,
         status: synthCheck.status,
       },
@@ -295,7 +306,7 @@ export function sanitizeShareableStory(
       (id) => publicIdSet.has(id) && !privateIdSet.has(id)
     );
     // Strip any accidental literal private ID mentions in copy
-    let safeBody = slide.body;
+    let safeBody = typeof slide.body === 'string' ? slide.body : String(slide.body ?? '');
     for (const privId of privateIdSet) {
       safeBody = safeBody.replaceAll(`[${privId}]`, '[redacted]').replaceAll(privId, '[redacted]');
     }

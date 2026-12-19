@@ -14,6 +14,12 @@ import {
   validateYearAnalysis,
 } from './evidenceValidation';
 import { exportPlanAsMarkdown, exportStoryAsHtml, exportStoryAsMarkdown } from './exporters';
+import { parseSseEventBlock } from './geminiClient';
+import {
+  createGeminiService,
+  parseStructuredJsonResponse,
+  type GeminiClientLike,
+} from '../services/geminiService';
 import { SAMPLE_DATASETS } from '../data/sampleDatasets';
 import type { ShareableStory, YearAnalysis } from '../types/review';
 
@@ -157,4 +163,140 @@ test('Citation extraction and exporters produce valid Markdown and HTML', () => 
   const storyHtml = exportStoryAsHtml(bundle.initialStory, bundle.chunks);
   assert.ok(storyHtml.includes('<!doctype html>'));
   assert.ok(storyHtml.includes('Privacy-Audited Export'));
+});
+
+test('JSON artifact parser handles UTF-8 BOM, NDJSON logs, and numeric timestamps', () => {
+  const bomJson = '\uFEFF' + JSON.stringify([{ timestamp: 1773446400000, title: 'BOM Entry', body: 'Works cleanly' }]);
+  const bomRes = parseArtifactFile('bom-notes.json', bomJson);
+  assert.equal(bomRes.chunks.length, 1);
+  assert.equal(bomRes.chunks[0].title, 'BOM Entry');
+  assert.equal(bomRes.chunks[0].timestamp, '2026-03-14');
+
+  const ndjson = [
+    JSON.stringify({ date: '2026-04-01', message: 'First event' }),
+    JSON.stringify({ date: '2026-04-02', message: 'Second event' }),
+  ].join('\n');
+  const ndRes = parseArtifactFile('commits.json', ndjson);
+  assert.equal(ndRes.chunks.length, 2);
+  assert.equal(ndRes.chunks[1].timestamp, '2026-04-02');
+});
+
+test('SSE event parser handles CRLF, compact data prefix, and rejects malformed JSON safely', () => {
+  assert.deepEqual(parseSseEventBlock('data: {"text":"Hello"}'), { text: 'Hello' });
+  assert.deepEqual(parseSseEventBlock('data:{"done":true}\r\n'), { done: true });
+  assert.deepEqual(parseSseEventBlock('data: [DONE]'), { done: true });
+  assert.equal(parseSseEventBlock(': keep-alive comment'), null);
+  assert.throws(() => parseSseEventBlock('data: {broken'), /malformed streaming payload/i);
+});
+
+test('Structured JSON parser recovers fenced or prose-wrapped JSON payloads', () => {
+  const wrapped = 'Here is the JSON:\n```json\n{"ok":true,"count":3}\n```\nDone.';
+  const parsed = parseStructuredJsonResponse<{ ok: boolean; count: number }>(wrapped, 'Test');
+  assert.deepEqual(parsed, { ok: true, count: 3 });
+
+  assert.throws(() => parseStructuredJsonResponse('', 'EmptyTest'), /empty response/i);
+});
+
+test('GeminiAnalystService retries transient errors and falls back across transports and models', async () => {
+  const bundle = SAMPLE_DATASETS['solo-builder'];
+  const calls: string[] = [];
+
+  const mockClient: GeminiClientLike = {
+    interactions: {
+      async create(params) {
+        calls.push(`interactions:${String(params.model)}`);
+        throw Object.assign(new Error('Model not supported on interactions'), { status: 404 });
+      },
+    },
+    models: {
+      async generateContent(params) {
+        calls.push(`models:${params.model}`);
+        if (calls.filter((c) => c === `models:${params.model}`).length === 1 && params.model === 'primary-model') {
+          throw Object.assign(new Error('RESOURCE_EXHAUSTED'), { status: 429 });
+        }
+        return {
+          text: JSON.stringify({
+            executiveSynthesis: bundle.initialAnalysis.executiveSynthesis,
+            monthlyTimeline: bundle.initialAnalysis.monthlyTimeline,
+            turningPoints: bundle.initialAnalysis.turningPoints,
+            patterns: bundle.initialAnalysis.patterns,
+            blindSpots: bundle.initialAnalysis.blindSpots,
+            thinEvidenceDisclosures: bundle.initialAnalysis.thinEvidenceDisclosures,
+          }),
+        };
+      },
+      async generateContentStream() {
+        throw new Error('Not used in this test');
+      },
+    },
+  };
+
+  const service = createGeminiService({
+    client: mockClient,
+    primaryModel: 'primary-model',
+    fallbackModels: ['fallback-model'],
+    maxRetriesPerModel: 2,
+    baseRetryDelayMs: 1,
+    sleep: async () => {},
+  });
+
+  const result = await service.analyzeYear({
+    chunks: bundle.chunks,
+    adjustments: [],
+    reviewYear: 2026,
+    datasetLabel: bundle.label,
+  });
+
+  assert.equal(result.analysis.isAiGenerated, true);
+  assert.equal(result.modelUsed, 'primary-model');
+  assert.deepEqual(calls, ['interactions:primary-model', 'models:primary-model', 'models:primary-model']);
+});
+
+test('GeminiAnalystService streams chat with fallback when primary stream fails before emitting tokens', async () => {
+  const bundle = SAMPLE_DATASETS['solo-builder'];
+
+  const mockClient: GeminiClientLike = {
+    interactions: {
+      async create() {
+        return (async function* () {
+          yield { event_type: 'error', error: { message: 'Temporary upstream stream error' } };
+        })();
+      },
+    },
+    models: {
+      async generateContent() {
+        return { text: '{}' };
+      },
+      async generateContentStream() {
+        return (async function* () {
+          yield { text: 'February was toughest due to ' };
+          yield { text: '[ev-03] and [ev-04].' };
+        })();
+      },
+    },
+  };
+
+  const service = createGeminiService({
+    client: mockClient,
+    primaryModel: 'primary-model',
+    fallbackModels: ['fallback-model'],
+    maxRetriesPerModel: 1,
+    baseRetryDelayMs: 1,
+    sleep: async () => {},
+  });
+
+  const deltas: string[] = [];
+  let doneEvent: { modelUsed: string; fullText: string } | null = null;
+
+  for await (const ev of service.streamAnalystChat({
+    question: 'Which month was hardest?',
+    chunks: bundle.chunks,
+    reviewYear: 2026,
+  })) {
+    if (ev.type === 'delta') deltas.push(ev.text);
+    if (ev.type === 'done') doneEvent = { modelUsed: ev.modelUsed, fullText: ev.fullText };
+  }
+
+  assert.equal(deltas.join(''), 'February was toughest due to [ev-03] and [ev-04].');
+  assert.equal(doneEvent?.fullText, 'February was toughest due to [ev-03] and [ev-04].');
 });

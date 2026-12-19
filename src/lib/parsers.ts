@@ -195,24 +195,71 @@ export function parseCsvFile(fileName: string, text: string, startIndex = 0): Pa
   return { chunks, warnings };
 }
 
+const VALID_SOURCE_TYPES = new Set<SourceType>([
+  'journal',
+  'calendar',
+  'expense',
+  'project_log',
+  'commit',
+  'retrospective',
+  'activity',
+]);
+
+function normalizeJsonDateValue(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    // Handle Unix seconds vs milliseconds
+    const ms = value < 1e12 ? value * 1000 : value;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+  return undefined;
+}
+
 export function parseJsonFile(fileName: string, text: string, startIndex = 0): ParseResult {
+  const clean = text.replace(/^\uFEFF/, '').trim();
+  if (!clean) {
+    throw new Error(`JSON file "${fileName}" is empty.`);
+  }
+
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(clean);
   } catch (err) {
-    throw new Error(
-      `Invalid JSON in "${fileName}": ${err instanceof Error ? err.message : 'Syntax error'}`
-    );
+    // Fallback for NDJSON / JSONL exports (one JSON object per line)
+    const lines = clean
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length > 1) {
+      try {
+        const lineObjects = lines.map((line) => JSON.parse(line) as unknown);
+        if (lineObjects.every((item) => Boolean(item) && typeof item === 'object' && !Array.isArray(item))) {
+          parsed = lineObjects;
+        }
+      } catch {
+        // Fall through to throw the original JSON parse error
+      }
+    }
+    if (parsed === undefined) {
+      throw new Error(
+        `Invalid JSON in "${fileName}": ${err instanceof Error ? err.message : 'Syntax error'}`
+      );
+    }
   }
 
   let items: Record<string, unknown>[] = [];
   if (Array.isArray(parsed)) {
-    items = parsed.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object');
+    items = parsed.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object' && !Array.isArray(x));
   } else if (parsed && typeof parsed === 'object') {
     const obj = parsed as Record<string, unknown>;
     const arrayProp = Object.values(obj).find((v) => Array.isArray(v));
     if (Array.isArray(arrayProp)) {
-      items = arrayProp.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object');
+      items = arrayProp.filter(
+        (x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object' && !Array.isArray(x)
+      );
     } else {
       items = [obj];
     }
@@ -231,14 +278,18 @@ export function parseJsonFile(fileName: string, text: string, startIndex = 0): P
     const excerptVal =
       item.excerpt ?? item.description ?? item.body ?? item.notes ?? item.details ?? item.content ?? JSON.stringify(item);
     const isPrivate = Boolean(item.isPrivate ?? item.private ?? item.confidential ?? false);
+    const rawSourceType = typeof item.sourceType === 'string' ? item.sourceType : '';
+    const resolvedSourceType = VALID_SOURCE_TYPES.has(rawSourceType as SourceType)
+      ? (rawSourceType as SourceType)
+      : sourceType;
 
     return {
       id: typeof item.id === 'string' && item.id.trim().length > 0
         ? item.id.trim()
         : makeChunkId(fileName, startIndex + idx),
       sourceFile: fileName,
-      sourceType: (item.sourceType as SourceType) || sourceType,
-      timestamp: normalizeTimestamp(typeof dateVal === 'string' ? dateVal : undefined),
+      sourceType: resolvedSourceType,
+      timestamp: normalizeTimestamp(normalizeJsonDateValue(dateVal)),
       title: String(titleVal).slice(0, 120),
       excerpt: String(excerptVal).slice(0, 600),
       isPrivate,
