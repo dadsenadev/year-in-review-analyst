@@ -19,7 +19,13 @@ import {
 } from 'recharts';
 import type { AnalystAdjustment, EvidenceChunk, YearAnalysis } from '../types/review';
 import type { ChallengeTarget } from './ChallengeModal';
-import { CitationList, InlineErrorBanner, StatusBadge } from './EditorialBadges';
+import {
+  AdjustmentDiffView,
+  CitationList,
+  CrossSurfaceDiffList,
+  InlineErrorBanner,
+  StatusBadge,
+} from './EditorialBadges';
 
 interface YearOverviewTabProps {
   datasetLabel: string;
@@ -32,7 +38,7 @@ interface YearOverviewTabProps {
   downgradedNotice: string | null;
   onRunAnalysis: () => void;
   onDismissError: () => void;
-  onInspectEvidence: (id: string, groupIds?: string[]) => void;
+  onInspectEvidence: (id: string, groupIds?: string[], claimContext?: string) => void;
   onChallenge: (target: ChallengeTarget) => void;
   onDeleteAdjustment: (id: string) => void;
 }
@@ -134,13 +140,18 @@ export function YearOverviewTab({
             </p>
 
             {synth.adjustmentNote && (
-              <div className="px-4 py-3 bg-[#EFF6FF] border border-[#BFDBFE] rounded-md text-xs text-[#1E3A8A]">
-                <strong>Adjustment Applied:</strong> {synth.adjustmentNote}
-              </div>
+              <AdjustmentDiffView
+                before={synth.previousClaim}
+                after={synth.narrative}
+                note={synth.adjustmentNote}
+              />
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-              <CitationList ids={synth.evidence_ids} onInspect={onInspectEvidence} />
+              <CitationList
+                ids={synth.evidence_ids}
+                onInspect={(id, groupIds) => onInspectEvidence(id, groupIds, synth.headline)}
+              />
               <button
                 type="button"
                 onClick={() =>
@@ -302,13 +313,18 @@ export function YearOverviewTab({
                 <p className="text-sm text-stone-700 leading-relaxed">{tp.summary}</p>
 
                 {tp.adjustmentNote && (
-                  <p className="text-xs text-[#1E3A8A] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-2 rounded">
-                    <strong>Adjusted:</strong> {tp.adjustmentNote}
-                  </p>
+                  <AdjustmentDiffView
+                    before={tp.previousClaim}
+                    after={tp.summary}
+                    note={tp.adjustmentNote}
+                  />
                 )}
 
                 <div className="pt-3 border-t border-stone-100 flex flex-wrap items-center justify-between gap-3">
-                  <CitationList ids={tp.evidence_ids} onInspect={onInspectEvidence} />
+                  <CitationList
+                    ids={tp.evidence_ids}
+                    onInspect={(id, groupIds) => onInspectEvidence(id, groupIds, tp.title)}
+                  />
                   <button
                     type="button"
                     onClick={() =>
@@ -360,13 +376,18 @@ export function YearOverviewTab({
                 <p className="text-sm text-stone-700 leading-relaxed">{pt.detail}</p>
 
                 {pt.adjustmentNote && (
-                  <p className="text-xs text-[#1E3A8A] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-2 rounded">
-                    <strong>Adjusted:</strong> {pt.adjustmentNote}
-                  </p>
+                  <AdjustmentDiffView
+                    before={pt.previousClaim}
+                    after={pt.detail}
+                    note={pt.adjustmentNote}
+                  />
                 )}
 
                 <div className="pt-3 border-t border-stone-100 flex flex-wrap items-center justify-between gap-3">
-                  <CitationList ids={pt.evidence_ids} onInspect={onInspectEvidence} />
+                  <CitationList
+                    ids={pt.evidence_ids}
+                    onInspect={(id, groupIds) => onInspectEvidence(id, groupIds, pt.title)}
+                  />
                   <button
                     type="button"
                     onClick={() =>
@@ -431,14 +452,19 @@ export function YearOverviewTab({
                 </div>
 
                 {bs.adjustmentNote && (
-                  <p className="text-xs text-[#1E3A8A] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-2 rounded">
-                    <strong>Adjusted:</strong> {bs.adjustmentNote}
-                  </p>
+                  <AdjustmentDiffView
+                    before={bs.previousClaim}
+                    after={bs.consequence}
+                    note={bs.adjustmentNote}
+                  />
                 )}
               </div>
 
               <div className="pt-3 border-t border-stone-100 flex flex-wrap items-center justify-between gap-3">
-                <CitationList ids={bs.evidence_ids} onInspect={onInspectEvidence} />
+                <CitationList
+                  ids={bs.evidence_ids}
+                  onInspect={(id, groupIds) => onInspectEvidence(id, groupIds, bs.statedGoal)}
+                />
                 <button
                   type="button"
                   onClick={() =>
@@ -482,7 +508,10 @@ export function YearOverviewTab({
                 <p className="text-xs text-[#92400E] mt-0.5 leading-relaxed">{disc.reason}</p>
               </div>
               {disc.evidence_ids.length > 0 && (
-                <CitationList ids={disc.evidence_ids} onInspect={onInspectEvidence} />
+                <CitationList
+                  ids={disc.evidence_ids}
+                  onInspect={(id, groupIds) => onInspectEvidence(id, groupIds, disc.area)}
+                />
               )}
             </div>
           ))}
@@ -506,15 +535,36 @@ export function YearOverviewTab({
 
           <ul className="divide-y divide-stone-200">
             {adjustments.map((adj) => (
-              <li key={adj.id} className="py-3.5 flex items-start justify-between gap-4">
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold text-stone-950">{adj.targetTitle}</p>
+              <li key={adj.id} className="py-4 flex items-start justify-between gap-4">
+                <div className="space-y-1.5 flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-semibold text-stone-950">{adj.targetTitle}</p>
+                    <span className="font-mono text-[11px] text-stone-500 tabular-nums">
+                      {new Date(adj.createdAt).toLocaleString('en-US', {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                    {adj.resynthesisMode && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono bg-stone-100 text-stone-700 border border-stone-200 rounded">
+                        {adj.resynthesisMode === 'gemini' ? 'Gemini Re-Synthesized' : 'Re-Weighted Locally'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-stone-600">
+                    <strong>Previous Conclusion:</strong> {adj.originalClaim}
+                  </p>
                   <p className="text-xs text-[#1E3A8A]">
-                    <strong>Override:</strong> {adj.userOverride}
+                    <strong>Your Override:</strong> {adj.userOverride}
                   </p>
                   <p className="text-xs text-stone-600">
-                    <strong>Why:</strong> {adj.rationale}
+                    <strong>Rationale:</strong> {adj.rationale}
                   </p>
+                  {adj.diffs && adj.diffs.length > 0 && (
+                    <CrossSurfaceDiffList diffs={adj.diffs} />
+                  )}
                 </div>
                 <button
                   type="button"

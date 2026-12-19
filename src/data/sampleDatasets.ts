@@ -28,6 +28,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: '2026 Annual Manifesto: Protect Deep Work Mornings',
     excerpt:
       'Top non-negotiable rule for 2026: zero meetings before 1:00 PM, ship public product updates weekly, and keep SaaS infrastructure burn under $600/month while reaching $12k MRR.',
+    metadata: { format: 'markdown', sectionIndex: 1, mrrTargetUsd: 12000, infraCapUsd: 600, missingDate: false },
     isPrivate: false,
   },
   {
@@ -38,6 +39,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'v1.4 Billing & Usage Metering Release',
     excerpt:
       'Merged 34 commits across Stripe webhook metering and seat-based tiers. First 18 paying customers migrated without downtime; MRR crossed $4,200.',
+    metadata: { format: 'json', entryIndex: 1, commitsMerged: 34, mrrUsd: 4200, missingDate: false },
     isPrivate: false,
   },
   {
@@ -48,6 +50,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'Product Hunt Launch Stall & Churn Shock',
     excerpt:
       'Launch brought 1,400 signups in 48 hours, but 78% never finished onboarding because CSV import choked on malformed headers. Spent 11 straight nights manually fixing customer files.',
+    metadata: { format: 'markdown', sectionIndex: 2, signups: 1400, onboardingDropoffPct: 78, missingDate: false },
     isPrivate: false,
   },
   {
@@ -58,6 +61,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'Cloud & AI API Overrun ($1,840)',
     excerpt:
       'Category: Infrastructure · Amount: $1,840 · Note: Unbounded retry loops during launch spike tripled token and worker spend; exceeded $600 monthly cap by 3x.',
+    metadata: { format: 'csv', rowNumber: 2, category: 'Infrastructure', amount: 1840, missingDate: false },
     isPrivate: false,
   },
   {
@@ -68,6 +72,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: '[Private] Therapy Session — Runway Anxiety & Perfectionism',
     excerpt:
       'Discussed waking up at 4:30 AM checking Stripe dashboard and feeling personally defective after February churn. Agreed to step back from Twitter comparisons and cap workdays at 6:30 PM.',
+    metadata: { format: 'txt', sectionIndex: 1, sensitivity: 'personal_health', missingDate: false },
     isPrivate: true,
   },
   {
@@ -78,6 +83,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'Advisory & Coffee Chats (14 Morning Slots Booked)',
     excerpt:
       'Recurring 9:30 AM and 10:30 AM investor/founder intro calls across March. Average fragmented coding window shrank to 42 minutes before lunch.',
+    metadata: { format: 'ics', entryIndex: 1, morningSlotsBooked: 14, avgFocusWindowMin: 42, missingDate: false },
     isPrivate: false,
   },
   // Note: April intentionally has 0 entries to demonstrate authentic Thin-Evidence Disclosure!
@@ -89,6 +95,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'Pricing Pivot: Killed $19 Starter Tier',
     excerpt:
       'Stopped supporting $19 self-serve plans that generated 81% of support tickets. Launched $149/mo Team Analytics tier with guided schema templates. Closed 6 annual contracts in 10 days.',
+    metadata: { format: 'markdown', sectionIndex: 3, newTierPriceUsd: 149, annualContractsClosed: 6, missingDate: false },
     isPrivate: false,
   },
   {
@@ -99,6 +106,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'Q2 Morning Calendar Audit (62% Booked Before Noon)',
     excerpt:
       'Calendar export shows 31 of 50 weekday mornings in May–June interrupted by ad-hoc demos, podcast pre-chats, and unpaid advisory calls despite January deep-work rule.',
+    metadata: { format: 'ics', entryIndex: 2, morningsInterruptedPct: 62, interruptedMornings: 31, missingDate: false },
     isPrivate: false,
   },
   {
@@ -109,6 +117,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: '[Private] Personal Tax Settlement & Emergency Reserve Draw',
     excerpt:
       'Category: Personal Finance · Amount: $9,400 · Note: Quarterly estimated tax bill forced temporary pause on founder salary draw for June.',
+    metadata: { format: 'csv', rowNumber: 3, category: 'Personal Finance', amount: 9400, missingDate: false },
     isPrivate: true,
   },
   {
@@ -119,8 +128,10 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'Async Onboarding Queue & Interactive Validator',
     excerpt:
       'Rewrote onboarding pipeline with live client-side error highlighting. Activation rate jumped from 22% to 61% within two weeks; support ticket volume dropped 58%.',
+    metadata: { format: 'json', entryIndex: 2, activationPct: 61, ticketReductionPct: 58, missingDate: false },
     isPrivate: false,
   },
+  // Note: July & August intentionally have only 1 artifact each (thin/sparse months).
   {
     id: 'ev-11',
     sourceFile: 'founder-journal-2026.md',
@@ -129,6 +140,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'Mid-Year Deep Focus Sprint in Lisbon',
     excerpt:
       'Blocked calendar completely for 14 days. Designed the entire V2 collaborative workspace architecture and felt genuine creative momentum for the first time since January.',
+    metadata: { format: 'markdown', sectionIndex: 4, focusDays: 14, location: 'Lisbon', missingDate: false },
     isPrivate: false,
   },
   {
@@ -139,6 +151,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'V2 Core Engine Sprint — 94 Commits in 3 Weeks',
     excerpt:
       'Built real-time diff engine, role permissions, and audit trails for V2. Logged 62-hour weeks across August with zero marketing posts published.',
+    metadata: { format: 'json', entryIndex: 3, commitsMerged: 94, weeklyHours: 62, missingDate: false },
     isPrivate: false,
   },
   {
@@ -149,6 +162,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'Sleep Deficit & Post-Sprint Exhaustion Log',
     excerpt:
       'Average sleep fell to 5.4 hrs/night across Aug 15–Sep 10. Missed 9 consecutive workouts and caught a 6-day flu immediately after pushing V2 release candidate.',
+    metadata: { format: 'txt', sectionIndex: 2, avgSleepHours: 5.4, missedWorkouts: 9, missingDate: false },
     isPrivate: false,
   },
   {
@@ -159,6 +173,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: '[Private] Co-Founder Advisor Equity Dispute Draft',
     excerpt:
       'Drafted email to terminate informal advisor agreement after missed intros and conflicting scope expectations. Kept strictly confidential pending legal review.',
+    metadata: { format: 'markdown', sectionIndex: 5, sensitivity: 'legal_confidential', missingDate: false },
     isPrivate: true,
   },
   // Note: October intentionally has 0 entries to demonstrate authentic Thin-Evidence Disclosure!
@@ -170,6 +185,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'Distribution Breakthrough: Technical Teardown Series',
     excerpt:
       'Published two candid engineering teardowns on real customer data migrations. Drove 420 qualified trial signups, 11 Team tier conversions, and pushed MRR to $13,800 (beating $12k goal).',
+    metadata: { format: 'markdown', sectionIndex: 6, qualifiedTrials: 420, teamConversions: 11, mrrUsd: 13800, missingDate: false },
     isPrivate: false,
   },
   {
@@ -180,6 +196,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'Unit Economics Stabilized ($510/mo Infra Spend)',
     excerpt:
       'Category: Infrastructure · Amount: $510 · Note: Implemented prompt caching and batch queues; gross margin reached 91.4% at $13.8k MRR.',
+    metadata: { format: 'csv', rowNumber: 4, category: 'Infrastructure', amount: 510, grossMarginPct: 91.4, missingDate: false },
     isPrivate: false,
   },
   {
@@ -190,6 +207,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: '[Private] Annual Physical & Bloodwork Follow-Up',
     excerpt:
       'Doctor noted elevated cortisol and vitamin D deficiency after Q3 crunch; prescribed structured recovery blocks and consistent sleep schedule.',
+    metadata: { format: 'ics', entryIndex: 3, classification: 'PRIVATE', sensitivity: 'medical', missingDate: false },
     isPrivate: true,
   },
   {
@@ -200,6 +218,7 @@ const SOLO_CHUNKS: EvidenceChunk[] = [
     title: 'Year-End Reflection: Fewer Channels, Deeper Artifacts',
     excerpt:
       'Biggest surprise of 2026: two deeply researched technical posts outperformed 10 months of daily social threads. Ready to hire first part-time customer engineer in Q1 2027.',
+    metadata: { format: 'markdown', sectionIndex: 7, missingDate: false },
     isPrivate: false,
   },
 ];
@@ -528,6 +547,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: '2026 Engineering Charter: Zero Weekend Deploys & P99 < 250ms',
     excerpt:
       'Team agreed on three annual principles: no Friday afternoon production deploys, P99 checkout latency under 250ms, and 20% sprint allocation reserved for tech debt.',
+    metadata: { format: 'markdown', sectionIndex: 1, p99TargetMs: 250, techDebtTargetPct: 20, missingDate: false },
     isPrivate: false,
   },
   {
@@ -538,6 +558,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: 'SEV-1 Checkout Monolith Connection Pool Exhaustion',
     excerpt:
       'Saturday 09:15 UTC outage lasted 74 minutes after a Friday 16:40 schema migration locked hot order tables. Root cause: missing canary rollback and Friday deploy bypass.',
+    metadata: { format: 'json', entryIndex: 1, severity: 'SEV-1', outageMinutes: 74, missingDate: false },
     isPrivate: false,
   },
   {
@@ -548,6 +569,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: 'Q1 Sprint Velocity & Unplanned Work (43% Interrupts)',
     excerpt:
       'Sprint 4 metrics · Planned points: 52 · Completed: 31 · Unplanned incident/hotfix load: 43% · Tech debt allocation delivered: 4% (target 20%).',
+    metadata: { format: 'csv', rowNumber: 2, plannedPoints: 52, completedPoints: 31, interruptPct: 43, missingDate: false },
     isPrivate: false,
   },
   // Note: March intentionally has 0 entries for Thin Evidence disclosure!
@@ -559,6 +581,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: 'Read-Replica Split & Queue Decoupling Completed',
     excerpt:
       'Separated analytics queries from primary Postgres cluster. Checkout P99 latency fell from 680ms to 190ms within 48 hours of rollout.',
+    metadata: { format: 'markdown', sectionIndex: 2, p99BeforeMs: 680, p99AfterMs: 190, missingDate: false },
     isPrivate: false,
   },
   {
@@ -569,6 +592,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: '[Private] 1:1 Performance Improvement Plan — Backend Sr. Eng',
     excerpt:
       'Confidential HR/manager notes documenting missed design review milestones and agreed 60-day coaching checkpoints.',
+    metadata: { format: 'txt', sectionIndex: 1, sensitivity: 'hr_confidential', missingDate: false },
     isPrivate: true,
   },
   {
@@ -579,6 +603,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: 'Friday Production Hotfixes Triggered 4 Consecutive Weekend Pages',
     excerpt:
       'On-call calendar shows 4 of 5 May weekends disrupted by Friday release regressions despite the January "zero Friday deploys" charter.',
+    metadata: { format: 'ics', entryIndex: 1, weekendPages: 4, missingDate: false },
     isPrivate: false,
   },
   {
@@ -589,6 +614,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: 'PR Review Cycle Time Spiked to 41 Hours',
     excerpt:
       'Median PR wait time climbed from 9 hours in Q1 to 41 hours in June as 2 staff engineers became sole code owners for 78% of core repositories.',
+    metadata: { format: 'csv', rowNumber: 3, prWaitHours: 41, ownerConcentrationPct: 78, missingDate: false },
     isPrivate: false,
   },
   {
@@ -599,6 +625,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: '[Private] Compensation Band Adjustment & Retention Risk Memo',
     excerpt:
       'Confidential salary market benchmarking for two senior platform engineers receiving external offers; approved Q3 equity refresh.',
+    metadata: { format: 'txt', sectionIndex: 2, sensitivity: 'compensation_confidential', missingDate: false },
     isPrivate: true,
   },
   // Note: July intentionally has 0 entries for Thin Evidence disclosure!
@@ -610,6 +637,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: 'Three New Hires Onboarded — Documentation Gap Exposed',
     excerpt:
       'Onboarding 3 new engineers took 5 weeks to reach first production PR because local environment setup depended on undocumented Slack threads.',
+    metadata: { format: 'markdown', sectionIndex: 3, newHires: 3, timeToFirstPrWeeks: 5, missingDate: false },
     isPrivate: false,
   },
   {
@@ -620,6 +648,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: 'Meeting Creep: 19 Hours/Week of Status Syncs per Engineer',
     excerpt:
       'Calendar audit across the 9-person team revealed 19 hours/week spent in recurring cross-squad status syncs, leaving only 2 uninterrupted afternoons.',
+    metadata: { format: 'ics', entryIndex: 2, syncHoursPerWeek: 19, teamSize: 9, missingDate: false },
     isPrivate: false,
   },
   {
@@ -630,6 +659,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: '[Private] Individual Medical Burnout Leave Coordination',
     excerpt:
       'Arranged 3 weeks of paid medical recovery leave for primary on-call lead following Q2–Q3 pager fatigue. Reassigned rotation privately.',
+    metadata: { format: 'txt', sectionIndex: 3, sensitivity: 'medical_hr', missingDate: false },
     isPrivate: true,
   },
   {
@@ -640,6 +670,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: 'CI Deploy Freeze Policy Enforced in GitHub Actions',
     excerpt:
       'Replaced honor-system deploy rule with automated Friday 12:00 PM CI deploy lock plus mandatory staging canary soak. Weekend pages dropped from 4/mo to 0.',
+    metadata: { format: 'json', entryIndex: 2, weekendPagesAfter: 0, missingDate: false },
     isPrivate: false,
   },
   {
@@ -650,6 +681,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: 'CODEOWNERS Decentralization Cut PR Wait to 6.5 Hours',
     excerpt:
       'Expanded repository ownership to 6 engineers with automated preview environments. Median PR cycle time fell from 41 hours to 6.5 hours; deploy frequency doubled.',
+    metadata: { format: 'csv', rowNumber: 4, prWaitHours: 6.5, repoOwners: 6, missingDate: false },
     isPrivate: false,
   },
   {
@@ -660,6 +692,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: '[Private] Confidential Pen-Test Findings & Vendor Remediation',
     excerpt:
       'Third-party security audit flagged overly permissive staging IAM role; patched within 18 hours. Report restricted under NDA.',
+    metadata: { format: 'json', entryIndex: 3, remediationHours: 18, sensitivity: 'security_nda', missingDate: false },
     isPrivate: true,
   },
   {
@@ -670,6 +703,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: 'Black Friday Peak Traffic: 99.99% Uptime & 172ms P99',
     excerpt:
       'Handled 3.4x peak order throughput with zero SEV-1/SEV-2 incidents and 172ms P99 latency—beating the annual 250ms reliability goal.',
+    metadata: { format: 'markdown', sectionIndex: 4, uptimePct: 99.99, p99LatencyMs: 172, trafficMultiplier: 3.4, missingDate: false },
     isPrivate: false,
   },
   {
@@ -680,6 +714,7 @@ const TEAM_CHUNKS: EvidenceChunk[] = [
     title: 'Q4 Retro: Automation Beat Honor Systems Every Time',
     excerpt:
       'Team consensus: our biggest cultural wins (zero weekend pages, fast PR reviews) only stuck once encoded into CI/CODEOWNERS tooling instead of verbal agreements.',
+    metadata: { format: 'markdown', sectionIndex: 5, missingDate: false },
     isPrivate: false,
   },
 ];
@@ -793,6 +828,13 @@ const TEAM_RAW_ANALYSIS: YearAnalysis = {
       reason: 'No sprint retros, velocity CSVs, or incident postmortems were uploaded for March or July; those months remain uninterpolated.',
       missingMonths: ['Mar', 'Jul'],
       evidence_ids: [],
+    },
+    {
+      id: 'disc-team-2',
+      area: 'Thin Single-Artifact Months: Jan, May, Oct & Dec',
+      reason: 'January, May, October, and December each contain only one uploaded artifact; conclusions for those months rely on single-source evidence without cross-file triangulation.',
+      missingMonths: ['Jan', 'May', 'Oct', 'Dec'],
+      evidence_ids: ['ev-t01', 'ev-t06', 'ev-t13', 'ev-t16'],
     },
   ],
 };

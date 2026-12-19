@@ -1,18 +1,26 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   CalendarRange,
+  CheckCircle2,
   FileUp,
   Lock,
   Play,
   Search,
   Trash2,
   Unlock,
+  X,
 } from 'lucide-react';
 import type { DatasetId, EvidenceChunk } from '../types/review';
 import { SAMPLE_DATASETS } from '../data/sampleDatasets';
-import { parseArtifactFile } from '../lib/parsers';
-import { InlineErrorBanner, PrivateBadge } from './EditorialBadges';
+import {
+  formatBytes,
+  INGESTION_LIMITS,
+  parseArtifactBatch,
+  type FileParseOutcome,
+} from '../parsers';
+import { PrivateBadge } from './EditorialBadges';
 
 interface SourcesPrivacyTabProps {
   datasetId: DatasetId;
@@ -24,6 +32,7 @@ interface SourcesPrivacyTabProps {
   onToggleFilePrivacy: (fileName: string, markPrivate: boolean) => void;
   onApplyDateRangePrivacy: (start: string, end: string, markPrivate: boolean) => void;
   onDeleteChunk: (id: string) => void;
+  onInspectEvidence: (id: string, groupIds?: string[], claimContext?: string) => void;
   onRunAnalysis: () => void;
   isAnalyzing: boolean;
 }
@@ -38,13 +47,14 @@ export function SourcesPrivacyTab({
   onToggleFilePrivacy,
   onApplyDateRangePrivacy,
   onDeleteChunk,
+  onInspectEvidence,
   onRunAnalysis,
   isAnalyzing,
 }: SourcesPrivacyTabProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [parseError, setParseError] = useState<string | null>(null);
-  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [isParsingFiles, setIsParsingFiles] = useState(false);
+  const [fileOutcomes, setFileOutcomes] = useState<FileParseOutcome[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [privacyFilter, setPrivacyFilter] = useState<'all' | 'public' | 'private'>('all');
   const [rangeStart, setRangeStart] = useState('2026-08-01');
@@ -86,37 +96,22 @@ export function SourcesPrivacyTab({
   }, [chunks, searchQuery, privacyFilter]);
 
   const processFiles = async (fileList: FileList | File[]) => {
-    setParseError(null);
-    setUploadNotice(null);
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
-    const added: EvidenceChunk[] = [];
-    const errors: string[] = [];
-    const warnings: string[] = [];
+    setIsParsingFiles(true);
+    try {
+      const { chunks: added, outcomes } = await parseArtifactBatch(files, {
+        startIndex: chunks.length,
+      });
 
-    for (const file of files) {
-      try {
-        const text = await file.text();
-        const res = parseArtifactFile(file.name, text, chunks.length + added.length);
-        added.push(...res.chunks);
-        warnings.push(...res.warnings);
-      } catch (err) {
-        errors.push(err instanceof Error ? err.message : `Failed to parse ${file.name}`);
+      if (added.length > 0) {
+        onAddChunks(added);
       }
-    }
 
-    if (added.length > 0) {
-      onAddChunks(added);
-      setUploadNotice(
-        `Parsed ${added.length} evidence chunk(s) from ${files.length - errors.length} file(s).${
-          warnings.length ? ` ${warnings[0]}` : ''
-        }`
-      );
-    }
-
-    if (errors.length > 0) {
-      setParseError(errors.join(' '));
+      setFileOutcomes(outcomes);
+    } finally {
+      setIsParsingFiles(false);
     }
   };
 
@@ -188,8 +183,7 @@ export function SourcesPrivacyTab({
                     key={id}
                     type="button"
                     onClick={() => {
-                      setParseError(null);
-                      setUploadNotice(null);
+                      setFileOutcomes([]);
                       onLoadSample(id);
                     }}
                     className={`w-full text-left p-4 rounded-md border transition-colors ${
@@ -226,7 +220,10 @@ export function SourcesPrivacyTab({
               Upload Your Own Artifacts
             </h2>
             <p className="mt-1 text-xs text-stone-600">
-              Parsed 100% client-side. Accepts <span className="font-mono">.csv</span>, <span className="font-mono">.json</span>, <span className="font-mono">.ics</span>, <span className="font-mono">.md</span>, and <span className="font-mono">.txt</span> files.
+              Parsed 100% client-side (up to {formatBytes(INGESTION_LIMITS.maxFileSizeBytes)} per file). Accepts{' '}
+              <span className="font-mono">.csv</span>, <span className="font-mono">.json</span>,{' '}
+              <span className="font-mono">.ndjson</span>, <span className="font-mono">.ics</span>,{' '}
+              <span className="font-mono">.md</span>, and <span className="font-mono">.txt</span> files.
             </p>
           </div>
 
@@ -245,16 +242,18 @@ export function SourcesPrivacyTab({
           >
             <FileUp className="w-7 h-7 text-stone-500" aria-hidden="true" />
             <p className="mt-3 text-sm font-medium text-stone-900">
-              Drop annual logs, calendars, or CSV exports here
+              {isParsingFiles
+                ? 'Normalizing uploaded files…'
+                : 'Drop annual logs, calendars, or CSV exports here'}
             </p>
             <p className="mt-1 text-xs text-stone-500">
-              Normalized automatically into timestamped EvidenceChunks stored in localStorage
+              Malformed rows, missing dates, and oversized exports are reported per file without interrupting valid imports
             </p>
             <input
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".csv,.json,.ics,.md,.markdown,.txt"
+              accept=".csv,.json,.jsonl,.ndjson,.ics,.md,.markdown,.txt"
               aria-label="Upload evidence artifact files"
               onChange={(e) => {
                 if (e.target.files) void processFiles(e.target.files);
@@ -264,24 +263,95 @@ export function SourcesPrivacyTab({
             />
             <button
               type="button"
+              disabled={isParsingFiles}
               onClick={() => fileInputRef.current?.click()}
-              className="mt-4 px-4 py-2 text-xs font-medium text-stone-900 bg-white border border-stone-300 rounded-md hover:bg-stone-50 transition-colors"
+              className="mt-4 px-4 py-2 text-xs font-medium text-stone-900 bg-white border border-stone-300 rounded-md hover:bg-stone-50 disabled:opacity-50 transition-colors"
             >
               Browse Files from Computer
             </button>
           </div>
 
-          {uploadNotice && (
-            <p className="mt-3 text-xs text-[#14532D] bg-[#F0FDF4] border border-[#BBF7D0] px-3 py-2 rounded">
-              {uploadNotice}
-            </p>
-          )}
-          {parseError && (
-            <div className="mt-3">
-              <InlineErrorBanner
-                message={parseError}
-                onDismiss={() => setParseError(null)}
-              />
+          {fileOutcomes.length > 0 && (
+            <div className="mt-4 space-y-2" aria-live="polite">
+              <div className="flex items-center justify-between text-xs text-stone-500">
+                <span className="font-medium">
+                  File Ingestion Report ({fileOutcomes.length} file{fileOutcomes.length > 1 ? 's' : ''})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFileOutcomes([])}
+                  className="text-stone-500 hover:text-stone-900 underline"
+                >
+                  Clear
+                </button>
+              </div>
+              <ul className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                {fileOutcomes.map((outcome, idx) => {
+                  const hasWarnings = outcome.ok && outcome.warnings.length > 0;
+                  const toneClasses = !outcome.ok
+                    ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                    : hasWarnings
+                    ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+                    : 'bg-[#F0FDF4] border-[#BBF7D0] text-[#14532D]';
+                  return (
+                    <li
+                      key={`${outcome.fileName}-${idx}`}
+                      role={!outcome.ok ? 'alert' : undefined}
+                      className={`px-3 py-2.5 rounded border text-xs ${toneClasses}`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2 min-w-0">
+                          {outcome.ok && !hasWarnings ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" aria-hidden="true" />
+                          )}
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-semibold truncate">
+                                {outcome.fileName}
+                              </span>
+                              {typeof outcome.fileSizeBytes === 'number' && (
+                                <span className="font-mono opacity-75">
+                                  ({formatBytes(outcome.fileSizeBytes)})
+                                </span>
+                              )}
+                              <span>·</span>
+                              <span className="font-medium">
+                                {outcome.ok
+                                  ? `${outcome.chunks.length} chunk${outcome.chunks.length === 1 ? '' : 's'} added`
+                                  : 'Import failed'}
+                              </span>
+                            </div>
+                            {outcome.error && (
+                              <p className="leading-relaxed">{outcome.error}</p>
+                            )}
+                            {outcome.warnings.length > 0 && (
+                              <ul className="list-disc pl-4 space-y-0.5">
+                                {outcome.warnings.map((w, wIdx) => (
+                                  <li key={wIdx} className="leading-relaxed">
+                                    {w}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Dismiss report for ${outcome.fileName}`}
+                          onClick={() =>
+                            setFileOutcomes((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-0.5 opacity-70 hover:opacity-100 rounded shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           )}
         </div>
@@ -490,10 +560,21 @@ export function SourcesPrivacyTab({
                     }`}
                   >
                     <td className="py-3.5 pl-6 pr-3 align-top font-mono text-xs font-semibold text-[#1E3A8A] whitespace-nowrap">
-                      {chunk.id}
+                      <button
+                        type="button"
+                        onClick={() => onInspectEvidence(chunk.id, [chunk.id], chunk.title)}
+                        className="hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E3A8A]"
+                      >
+                        {chunk.id}
+                      </button>
                     </td>
                     <td className="py-3.5 px-3 align-top font-mono text-xs tabular-nums text-stone-600 whitespace-nowrap">
-                      {chunk.timestamp}
+                      <div>{chunk.timestamp}</div>
+                      {chunk.metadata?.missingDate && (
+                        <span className="mt-1 inline-block text-[10px] font-sans font-medium text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] px-1.5 py-0.5 rounded">
+                          Date defaulted
+                        </span>
+                      )}
                     </td>
                     <td className="py-3.5 px-3 align-top max-w-xl">
                       <p className="text-sm font-medium text-stone-950">{chunk.title}</p>

@@ -207,6 +207,28 @@ export function validateYearAnalysis(
     });
   }
 
+  // Also disclose thin/sparse months (only 1 artifact) if not already noted
+  const undisclosedSparse = coverage.sparseMonths.filter(
+    (m) => !combinedDisclosureText.includes(m.toLowerCase())
+  );
+
+  if (undisclosedSparse.length > 0) {
+    const sparseChunkIds = chunks
+      .filter((c) => {
+        const label = MONTHS[getMonthIndex(c.timestamp) - 1];
+        return undisclosedSparse.includes(label);
+      })
+      .map((c) => c.id);
+
+    extraDisclosures.push({
+      id: 'disc-sparse-months-auto',
+      area: `Thin Single-Artifact Months (${undisclosedSparse.join(', ')})`,
+      reason: `Only one artifact was logged in ${undisclosedSparse.join(', ')}; conclusions for those months rest on narrow single-source evidence.`,
+      missingMonths: undisclosedSparse,
+      evidence_ids: sparseChunkIds,
+    });
+  }
+
   return {
     downgradedCount,
     analysis: {

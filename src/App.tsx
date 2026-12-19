@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AnalystAdjustment,
   ChatMessage,
@@ -10,12 +10,15 @@ import type {
 } from './types/review';
 import { SAMPLE_DATASETS } from './data/sampleDatasets';
 import {
-  applyDateRangePrivacy,
-  extractCitedIdsFromText,
-  sanitizeShareableStory,
-  validateNextYearPlan,
-  validateYearAnalysis,
-} from './lib/evidenceValidation';
+  applyLocalChallengeResynthesis,
+  reconcileLiveResynthesis,
+} from './lib/challengeResynthesis';
+import { applyDateRangePrivacy } from './lib/evidenceValidation';
+import {
+  type GroundingVerificationReport,
+  verifyChatMessageGrounding,
+  verifyWorkspaceGrounding,
+} from './lib/groundingVerifier';
 import {
   runNextYearPlanApi,
   runShareableStoryApi,
@@ -33,19 +36,24 @@ import { ChallengeModal, type ChallengeTarget } from './components/ChallengeModa
 
 const STORAGE_KEY = 'year_in_review_analyst_workspace_v1';
 
-function createInitialWorkspace(datasetKey: Exclude<DatasetId, 'custom'> = 'solo-builder'): WorkspaceState {
+function createInitialWorkspace(
+  datasetKey: Exclude<DatasetId, 'custom'> = 'solo-builder'
+): WorkspaceState {
   const bundle = SAMPLE_DATASETS[datasetKey];
-  return {
+  return verifyWorkspaceGrounding({
     datasetId: bundle.id,
     datasetLabel: bundle.label,
     reviewYear: bundle.reviewYear,
-    chunks: bundle.chunks.map((c) => ({ ...c })),
+    chunks: bundle.chunks.map((c) => ({
+      ...c,
+      metadata: c.metadata ? { ...c.metadata } : undefined,
+    })),
     adjustments: [],
     analysis: bundle.initialAnalysis,
     plan: bundle.initialPlan,
-    story: sanitizeShareableStory(bundle.initialStory, bundle.chunks),
+    story: bundle.initialStory,
     chatMessages: [],
-  };
+  });
 }
 
 function loadSavedWorkspace(): WorkspaceState {
@@ -80,15 +88,7 @@ function loadSavedWorkspace(): WorkspaceState {
               typeof m.content === 'string' &&
               !(m.isStreaming && m.content.trim().length === 0)
           )
-          .map((m) =>
-            m.isStreaming
-              ? {
-                  ...m,
-                  isStreaming: false,
-                  citedIds: extractCitedIdsFromText(m.content, chunks),
-                }
-              : m
-          )
+          .map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m))
       : [];
 
     const datasetId: DatasetId =
@@ -98,7 +98,7 @@ function loadSavedWorkspace(): WorkspaceState {
         ? parsed.datasetId
         : fallback.datasetId;
 
-    return {
+    return verifyWorkspaceGrounding({
       datasetId,
       datasetLabel:
         typeof parsed.datasetLabel === 'string' && parsed.datasetLabel.trim()
@@ -111,98 +111,186 @@ function loadSavedWorkspace(): WorkspaceState {
       chunks,
       adjustments,
       analysis:
-        parsed.analysis && typeof parsed.analysis === 'object'
-          ? validateYearAnalysis(parsed.analysis, chunks).analysis
-          : null,
-      plan:
-        parsed.plan && typeof parsed.plan === 'object'
-          ? validateNextYearPlan(parsed.plan, chunks)
-          : null,
-      story:
-        parsed.story && typeof parsed.story === 'object'
-          ? sanitizeShareableStory(parsed.story, chunks)
-          : null,
+        parsed.analysis && typeof parsed.analysis === 'object' ? parsed.analysis : null,
+      plan: parsed.plan && typeof parsed.plan === 'object' ? parsed.plan : null,
+      story: parsed.story && typeof parsed.story === 'object' ? parsed.story : null,
       chatMessages,
-    };
+    });
   } catch {
     return createInitialWorkspace('solo-builder');
   }
 }
 
+function formatGroundingNotice(
+  surfaceLabel: string,
+  report: GroundingVerificationReport
+): string | null {
+  const parts: string[] = [];
+  if (report.strippedCitationIds.length > 0) {
+    parts.push(
+      `stripped ${report.strippedCitationIds.length} invalid evidenceId(s) (${report.strippedCitationIds
+        .slice(0, 4)
+        .join(', ')}${report.strippedCitationIds.length > 4 ? ', …' : ''})`
+    );
+  }
+  if (report.downgradedClaimCount > 0) {
+    parts.push(
+      `downgraded ${report.downgradedClaimCount} unsupported ${surfaceLabel} claim(s) to Thin Evidence`
+    );
+  }
+  if (parts.length === 0) return null;
+  return `Grounding verifier ${parts.join(' and ')} before rendering.`;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('sources');
   const [workspace, setWorkspace] = useState<WorkspaceState>(() => loadSavedWorkspace());
+  const [resetVersion, setResetVersion] = useState(0);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
+
+  // Track active in-flight AbortControllers + session generation to prevent stale async writes after Reset
+  const activeControllersRef = useRef<Set<AbortController>>(new Set());
+  const sessionGenerationRef = useRef(0);
 
   // Drawer & Modal states
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [inspectedGroupIds, setInspectedGroupIds] = useState<string[]>([]);
+  const [inspectedContext, setInspectedContext] = useState<string | null>(null);
   const [challengeTarget, setChallengeTarget] = useState<ChallengeTarget | null>(null);
 
-  // Per-workflow loading & error states (isolated so errors never break other tabs)
+  // Per-workflow loading, error & grounding notice states
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [downgradedNotice, setDowngradedNotice] = useState<string | null>(null);
 
   const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
+  const [planGroundingNotice, setPlanGroundingNotice] = useState<string | null>(null);
 
   const [isGeneratingStory, setIsGeneratingStory] = useState(false);
   const [storyError, setStoryError] = useState<string | null>(null);
+  const [storyGroundingNotice, setStoryGroundingNotice] = useState<string | null>(null);
 
   const [isStreamingChat, setIsStreamingChat] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [lastQuestion, setLastQuestion] = useState<string>('');
 
-  // Persist workspace to localStorage
+  // Strict pre-render grounding verification on every Gemini-backed surface
+  const verifiedWorkspace = useMemo(() => verifyWorkspaceGrounding(workspace), [workspace]);
+
+  // Persist verified workspace to localStorage
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(workspace));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(verifiedWorkspace));
     } catch {
       // Ignore quota errors in restricted storage modes
     }
-  }, [workspace]);
+  }, [verifiedWorkspace]);
+
+  // Auto-clear demo reset confirmation banner
+  useEffect(() => {
+    if (!resetNotice) return;
+    const timer = window.setTimeout(() => setResetNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [resetNotice]);
+
+  // Abort any active streams on unmount
+  useEffect(() => {
+    const controllers = activeControllersRef.current;
+    return () => {
+      for (const ctrl of controllers) ctrl.abort();
+      controllers.clear();
+    };
+  }, []);
+
+  const createRequestController = () => {
+    const controller = new AbortController();
+    activeControllersRef.current.add(controller);
+    const generation = sessionGenerationRef.current;
+    const release = () => {
+      activeControllersRef.current.delete(controller);
+    };
+    return { controller, generation, release };
+  };
+
+  const abortAllInFlight = () => {
+    sessionGenerationRef.current += 1;
+    for (const ctrl of activeControllersRef.current) {
+      ctrl.abort();
+    }
+    activeControllersRef.current.clear();
+    setIsAnalyzing(false);
+    setIsGeneratingPlan(false);
+    setIsGeneratingStory(false);
+    setIsStreamingChat(false);
+  };
 
   const inspectedChunk = inspectedId
-    ? workspace.chunks.find((c) => c.id === inspectedId) ?? null
+    ? verifiedWorkspace.chunks.find((c) => c.id === inspectedId) ?? null
     : null;
 
-  const handleInspectEvidence = (id: string, groupIds?: string[]) => {
+  const handleInspectEvidence = (id: string, groupIds?: string[], claimContext?: string) => {
     setInspectedId(id);
     setInspectedGroupIds(groupIds && groupIds.length > 0 ? groupIds : [id]);
+    setInspectedContext(claimContext ?? null);
+  };
+
+  const handleCloseEvidenceDrawer = () => {
+    setInspectedId(null);
+    setInspectedGroupIds([]);
+    setInspectedContext(null);
   };
 
   const handleLoadSample = (id: Exclude<DatasetId, 'custom'>) => {
+    abortAllInFlight();
     setAnalysisError(null);
     setPlanError(null);
     setStoryError(null);
     setChatError(null);
     setDowngradedNotice(null);
+    setPlanGroundingNotice(null);
+    setStoryGroundingNotice(null);
+    setLastQuestion('');
+    handleCloseEvidenceDrawer();
+    setChallengeTarget(null);
+    setResetNotice(null);
     setWorkspace(createInitialWorkspace(id));
+    setResetVersion((v) => v + 1);
   };
 
   const handleResetDemo = () => {
-    localStorage.removeItem(STORAGE_KEY);
+    abortAllInFlight();
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      sessionStorage.clear();
+    } catch {
+      // Ignore storage access errors in sandboxed frames
+    }
     setAnalysisError(null);
     setPlanError(null);
     setStoryError(null);
     setChatError(null);
     setDowngradedNotice(null);
-    setInspectedId(null);
+    setPlanGroundingNotice(null);
+    setStoryGroundingNotice(null);
+    setLastQuestion('');
+    handleCloseEvidenceDrawer();
     setChallengeTarget(null);
     setWorkspace(createInitialWorkspace('solo-builder'));
     setActiveTab('sources');
+    setResetVersion((v) => v + 1);
+    setResetNotice('Demo data restored — cleared saved workspace state, overrides, and active drafts.');
   };
 
   const updateChunksWithAudit = (nextChunks: EvidenceChunk[], customLabel?: string) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      datasetId: customLabel ? 'custom' : prev.datasetId,
-      datasetLabel: customLabel ?? prev.datasetLabel,
-      chunks: nextChunks,
-      analysis: prev.analysis ? validateYearAnalysis(prev.analysis, nextChunks).analysis : null,
-      plan: prev.plan ? validateNextYearPlan(prev.plan, nextChunks) : null,
-      story: prev.story ? sanitizeShareableStory(prev.story, nextChunks) : null,
-    }));
+    setWorkspace((prev) =>
+      verifyWorkspaceGrounding({
+        ...prev,
+        datasetId: customLabel ? 'custom' : prev.datasetId,
+        datasetLabel: customLabel ?? prev.datasetLabel,
+        chunks: nextChunks,
+      })
+    );
   };
 
   const handleAddChunks = (newChunks: EvidenceChunk[]) => {
@@ -234,82 +322,107 @@ export default function App() {
 
   const handleDeleteChunk = (id: string) => {
     const updated = workspace.chunks.filter((c) => c.id !== id);
-    if (inspectedId === id) setInspectedId(null);
+    if (inspectedId === id) handleCloseEvidenceDrawer();
     updateChunksWithAudit(updated);
   };
 
   const runAnalysisPass = async (overrideAdjustments?: AnalystAdjustment[]) => {
     const activeAdjustments = overrideAdjustments ?? workspace.adjustments;
+    const { controller, generation, release } = createRequestController();
     setIsAnalyzing(true);
     setAnalysisError(null);
     setDowngradedNotice(null);
     try {
-      const { analysis, downgradedCount } = await runYearAnalysisApi({
+      const { analysis, report } = await runYearAnalysisApi({
         chunks: workspace.chunks,
         adjustments: activeAdjustments,
         reviewYear: workspace.reviewYear,
         datasetLabel: workspace.datasetLabel,
+        signal: controller.signal,
       });
+      if (generation !== sessionGenerationRef.current) return;
       setWorkspace((prev) => ({ ...prev, analysis }));
-      if (downgradedCount > 0) {
-        setDowngradedNotice(
-          `Citation guard downgraded ${downgradedCount} claim(s) missing valid uploaded EvidenceChunk IDs to Thin Evidence.`
-        );
-      }
+      const notice = formatGroundingNotice('overview', report);
+      if (notice) setDowngradedNotice(notice);
       setActiveTab('overview');
     } catch (err) {
+      if (generation !== sessionGenerationRef.current) return;
       setAnalysisError(
         err instanceof Error ? err.message : 'Unable to complete Gemini year analysis.'
       );
       setActiveTab('overview');
     } finally {
-      setIsAnalyzing(false);
+      release();
+      if (generation === sessionGenerationRef.current) {
+        setIsAnalyzing(false);
+      }
     }
   };
 
   const handleRegeneratePlan = async (capacityLevel: number) => {
+    const { controller, generation, release } = createRequestController();
     setIsGeneratingPlan(true);
     setPlanError(null);
+    setPlanGroundingNotice(null);
     try {
-      const nextPlan = await runNextYearPlanApi({
+      const { plan: nextPlan, report } = await runNextYearPlanApi({
         chunks: workspace.chunks,
-        analysis: workspace.analysis,
+        analysis: verifiedWorkspace.analysis,
         adjustments: workspace.adjustments,
         capacityLevel,
         reviewYear: workspace.reviewYear,
         datasetLabel: workspace.datasetLabel,
+        signal: controller.signal,
       });
+      if (generation !== sessionGenerationRef.current) return;
       setWorkspace((prev) => ({ ...prev, plan: nextPlan }));
+      const notice = formatGroundingNotice('plan', report);
+      if (notice) setPlanGroundingNotice(notice);
     } catch (err) {
+      if (generation !== sessionGenerationRef.current) return;
       setPlanError(
         err instanceof Error ? err.message : 'Unable to generate Next-Year Plan with Gemini.'
       );
     } finally {
-      setIsGeneratingPlan(false);
+      release();
+      if (generation === sessionGenerationRef.current) {
+        setIsGeneratingPlan(false);
+      }
     }
   };
 
   const handleGenerateStory = async () => {
+    const { controller, generation, release } = createRequestController();
     setIsGeneratingStory(true);
     setStoryError(null);
+    setStoryGroundingNotice(null);
     try {
-      const nextStory = await runShareableStoryApi({
+      const { story: nextStory, report } = await runShareableStoryApi({
         chunks: workspace.chunks,
         adjustments: workspace.adjustments,
         reviewYear: workspace.reviewYear,
         datasetLabel: workspace.datasetLabel,
+        signal: controller.signal,
       });
+      if (generation !== sessionGenerationRef.current) return;
       setWorkspace((prev) => ({ ...prev, story: nextStory }));
+      const notice = formatGroundingNotice('story slide', report);
+      if (notice) setStoryGroundingNotice(notice);
     } catch (err) {
+      if (generation !== sessionGenerationRef.current) return;
       setStoryError(
         err instanceof Error ? err.message : 'Unable to generate Shareable Story with Gemini.'
       );
     } finally {
-      setIsGeneratingStory(false);
+      release();
+      if (generation === sessionGenerationRef.current) {
+        setIsGeneratingStory(false);
+      }
     }
   };
 
   const handleSendChat = async (question: string) => {
+    const { controller, generation, release } = createRequestController();
     setLastQuestion(question);
     setChatError(null);
     setIsStreamingChat(true);
@@ -332,7 +445,9 @@ export default function App() {
       isStreaming: true,
     };
 
-    const historySnapshot = [...workspace.chatMessages];
+    const historySnapshot = [...verifiedWorkspace.chatMessages];
+    const chunksSnapshot = workspace.chunks;
+
     setWorkspace((prev) => ({
       ...prev,
       chatMessages: [...prev.chatMessages, userMsg, placeholderAssistant],
@@ -342,10 +457,12 @@ export default function App() {
       const fullText = await streamAnalystChatApi({
         question,
         history: historySnapshot,
-        chunks: workspace.chunks,
+        chunks: chunksSnapshot,
         adjustments: workspace.adjustments,
         reviewYear: workspace.reviewYear,
+        signal: controller.signal,
         onToken: (delta) => {
+          if (generation !== sessionGenerationRef.current) return;
           setWorkspace((prev) => ({
             ...prev,
             chatMessages: prev.chatMessages.map((m) =>
@@ -355,36 +472,40 @@ export default function App() {
         },
       });
 
-      const citedIds = extractCitedIdsFromText(fullText, workspace.chunks);
+      if (generation !== sessionGenerationRef.current) return;
+
       setWorkspace((prev) => ({
         ...prev,
         chatMessages: prev.chatMessages.map((m) =>
           m.id === assistantId
-            ? { ...m, content: fullText, citedIds, isStreaming: false }
+            ? verifyChatMessageGrounding(
+                { ...m, content: fullText, isStreaming: false },
+                prev.chunks
+              ).message
             : m
         ),
       }));
     } catch (err) {
+      if (generation !== sessionGenerationRef.current) return;
       setChatError(
         err instanceof Error ? err.message : 'Chat stream interrupted while contacting Gemini.'
       );
-      // Remove empty placeholder if nothing streamed, and finalize any partial message
+      // Remove empty placeholder and strictly verify any partial streamed reply
       setWorkspace((prev) => ({
         ...prev,
         chatMessages: prev.chatMessages
           .filter((m) => !(m.id === assistantId && m.content.trim().length === 0))
           .map((m) =>
             m.id === assistantId
-              ? {
-                  ...m,
-                  isStreaming: false,
-                  citedIds: extractCitedIdsFromText(m.content, prev.chunks),
-                }
+              ? verifyChatMessageGrounding({ ...m, isStreaming: false }, prev.chunks).message
               : m
           ),
       }));
     } finally {
-      setIsStreamingChat(false);
+      release();
+      if (generation === sessionGenerationRef.current) {
+        setIsStreamingChat(false);
+      }
     }
   };
 
@@ -394,7 +515,8 @@ export default function App() {
     rationale: string;
     rerunAi: boolean;
   }) => {
-    const newAdjustment: AnalystAdjustment = {
+    const beforeWorkspace = verifiedWorkspace;
+    const baseAdjustment: AnalystAdjustment = {
       id: `adj-${Date.now()}`,
       targetId: payload.target.targetId,
       targetTitle: payload.target.targetTitle,
@@ -405,58 +527,117 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
 
-    const nextAdjustments = [newAdjustment, ...workspace.adjustments];
-    const noteText = `${payload.userOverride} (${payload.rationale})`;
-
-    // Immediately annotate targeted card/reply with "Adjusted by You"
-    setWorkspace((prev) => {
-      const updatedAnalysis = prev.analysis
-        ? {
-            ...prev.analysis,
-            executiveSynthesis:
-              payload.target.targetSection === 'synthesis'
-                ? {
-                    ...prev.analysis.executiveSynthesis,
-                    status: 'adjusted' as const,
-                    adjustmentNote: noteText,
-                  }
-                : prev.analysis.executiveSynthesis,
-            turningPoints: prev.analysis.turningPoints.map((tp) =>
-              tp.id === payload.target.targetId
-                ? { ...tp, status: 'adjusted' as const, adjustmentNote: noteText }
-                : tp
-            ),
-            patterns: prev.analysis.patterns.map((pt) =>
-              pt.id === payload.target.targetId
-                ? { ...pt, status: 'adjusted' as const, adjustmentNote: noteText }
-                : pt
-            ),
-            blindSpots: prev.analysis.blindSpots.map((bs) =>
-              bs.id === payload.target.targetId
-                ? { ...bs, status: 'adjusted' as const, adjustmentNote: noteText }
-                : bs
-            ),
-          }
-        : null;
-
-      const updatedMessages = prev.chatMessages.map((m) =>
-        m.id === payload.target.targetId
-          ? { ...m, adjustmentId: newAdjustment.id, adjustmentNote: noteText }
-          : m
-      );
-
-      return {
-        ...prev,
-        adjustments: nextAdjustments,
-        analysis: updatedAnalysis,
-        chatMessages: updatedMessages,
-      };
-    });
-
+    // Step 1: Immediate deterministic re-synthesis across Overview, Plan, and Story
+    const localResult = applyLocalChallengeResynthesis(beforeWorkspace, baseAdjustment);
+    setWorkspace(localResult.workspace);
     setChallengeTarget(null);
 
-    if (payload.rerunAi) {
-      await runAnalysisPass(nextAdjustments);
+    if (!payload.rerunAi) {
+      setResetNotice(
+        `Adjustment saved and propagated across ${
+          localResult.adjustment.affectedSurfaces?.join(', ') || 'workspace'
+        } (${localResult.adjustment.diffs?.length ?? 0} diff(s)).`
+      );
+      return;
+    }
+
+    // Step 2: Live parallel Gemini re-synthesis across Year Overview, Next-Year Plan, and Shareable Story
+    const { controller, generation, release } = createRequestController();
+    const nextAdjustments = localResult.workspace.adjustments;
+    const publicChunksCount = beforeWorkspace.chunks.filter((c) => !c.isPrivate).length;
+
+    setIsAnalyzing(true);
+    setIsGeneratingPlan(true);
+    if (publicChunksCount > 0) setIsGeneratingStory(true);
+    setAnalysisError(null);
+    setPlanError(null);
+    setStoryError(null);
+
+    try {
+      const [analysisOutcome, planOutcome, storyOutcome] = await Promise.allSettled([
+        runYearAnalysisApi({
+          chunks: beforeWorkspace.chunks,
+          adjustments: nextAdjustments,
+          reviewYear: beforeWorkspace.reviewYear,
+          datasetLabel: beforeWorkspace.datasetLabel,
+          signal: controller.signal,
+        }),
+        runNextYearPlanApi({
+          chunks: beforeWorkspace.chunks,
+          analysis: localResult.workspace.analysis,
+          adjustments: nextAdjustments,
+          capacityLevel: beforeWorkspace.plan?.capacityLevel ?? 65,
+          reviewYear: beforeWorkspace.reviewYear,
+          datasetLabel: beforeWorkspace.datasetLabel,
+          signal: controller.signal,
+        }),
+        publicChunksCount > 0
+          ? runShareableStoryApi({
+              chunks: beforeWorkspace.chunks,
+              adjustments: nextAdjustments,
+              reviewYear: beforeWorkspace.reviewYear,
+              datasetLabel: beforeWorkspace.datasetLabel,
+              signal: controller.signal,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      if (generation !== sessionGenerationRef.current) return;
+
+      const liveAnalysis =
+        analysisOutcome.status === 'fulfilled' ? analysisOutcome.value.analysis : null;
+      const livePlan = planOutcome.status === 'fulfilled' ? planOutcome.value.plan : null;
+      const liveStory =
+        storyOutcome.status === 'fulfilled' && storyOutcome.value
+          ? storyOutcome.value.story
+          : null;
+
+      if (analysisOutcome.status === 'fulfilled') {
+        const notice = formatGroundingNotice('overview', analysisOutcome.value.report);
+        if (notice) setDowngradedNotice(notice);
+      }
+      if (planOutcome.status === 'fulfilled') {
+        const notice = formatGroundingNotice('plan', planOutcome.value.report);
+        if (notice) setPlanGroundingNotice(notice);
+      }
+      if (storyOutcome.status === 'fulfilled' && storyOutcome.value) {
+        const notice = formatGroundingNotice('story slide', storyOutcome.value.report);
+        if (notice) setStoryGroundingNotice(notice);
+      }
+
+      setWorkspace((current) =>
+        reconcileLiveResynthesis({
+          beforeWorkspace,
+          currentWorkspace: current,
+          adjustment: localResult.adjustment,
+          liveAnalysis,
+          livePlan,
+          liveStory,
+        }).workspace
+      );
+
+      const liveSurfaces = [
+        liveAnalysis ? 'Year Overview' : null,
+        livePlan ? 'Next-Year Plan' : null,
+        liveStory ? 'Shareable Story' : null,
+      ].filter(Boolean);
+
+      if (liveSurfaces.length > 0) {
+        setResetNotice(
+          `Adjustment re-synthesized with Gemini across ${liveSurfaces.join(', ')}.`
+        );
+      } else {
+        setResetNotice(
+          'Adjustment applied locally across Year Overview, Next-Year Plan, and Shareable Story (live Gemini unavailable).'
+        );
+      }
+    } finally {
+      release();
+      if (generation === sessionGenerationRef.current) {
+        setIsAnalyzing(false);
+        setIsGeneratingPlan(false);
+        setIsGeneratingStory(false);
+      }
     }
   };
 
@@ -468,8 +649,8 @@ export default function App() {
   };
 
   const suggestedQuestions =
-    workspace.datasetId !== 'custom'
-      ? SAMPLE_DATASETS[workspace.datasetId].suggestedQuestions
+    verifiedWorkspace.datasetId !== 'custom'
+      ? SAMPLE_DATASETS[verifiedWorkspace.datasetId].suggestedQuestions
       : [
           'Which months drained me most, and why?',
           'Where do my logs contradict my stated goals?',
@@ -485,18 +666,41 @@ export default function App() {
         onResetDemo={handleResetDemo}
       />
 
-      <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+      {resetNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-[#EFF6FF] border-b border-[#BFDBFE] text-[#1E3A8A] text-xs"
+        >
+          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-between gap-3">
+            <span>{resetNotice}</span>
+            <button
+              type="button"
+              onClick={() => setResetNotice(null)}
+              className="font-medium underline hover:no-underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      <main
+        key={resetVersion}
+        className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10"
+      >
         {activeTab === 'sources' && (
           <SourcesPrivacyTab
-            datasetId={workspace.datasetId}
-            datasetLabel={workspace.datasetLabel}
-            chunks={workspace.chunks}
+            datasetId={verifiedWorkspace.datasetId}
+            datasetLabel={verifiedWorkspace.datasetLabel}
+            chunks={verifiedWorkspace.chunks}
             onLoadSample={handleLoadSample}
             onAddChunks={handleAddChunks}
             onToggleChunkPrivacy={handleToggleChunkPrivacy}
             onToggleFilePrivacy={handleToggleFilePrivacy}
             onApplyDateRangePrivacy={handleApplyDateRangePrivacy}
             onDeleteChunk={handleDeleteChunk}
+            onInspectEvidence={handleInspectEvidence}
             onRunAnalysis={() => void runAnalysisPass()}
             isAnalyzing={isAnalyzing}
           />
@@ -504,11 +708,11 @@ export default function App() {
 
         {activeTab === 'overview' && (
           <YearOverviewTab
-            datasetLabel={workspace.datasetLabel}
-            reviewYear={workspace.reviewYear}
-            chunks={workspace.chunks}
-            analysis={workspace.analysis}
-            adjustments={workspace.adjustments}
+            datasetLabel={verifiedWorkspace.datasetLabel}
+            reviewYear={verifiedWorkspace.reviewYear}
+            chunks={verifiedWorkspace.chunks}
+            analysis={verifiedWorkspace.analysis}
+            adjustments={verifiedWorkspace.adjustments}
             isAnalyzing={isAnalyzing}
             error={analysisError}
             downgradedNotice={downgradedNotice}
@@ -522,9 +726,9 @@ export default function App() {
 
         {activeTab === 'chat' && (
           <AskChallengeTab
-            chunks={workspace.chunks}
-            adjustments={workspace.adjustments}
-            messages={workspace.chatMessages}
+            chunks={verifiedWorkspace.chunks}
+            adjustments={verifiedWorkspace.adjustments}
+            messages={verifiedWorkspace.chatMessages}
             suggestedQuestions={suggestedQuestions}
             isStreaming={isStreamingChat}
             error={chatError}
@@ -544,39 +748,47 @@ export default function App() {
 
         {activeTab === 'plan' && (
           <NextYearPlanTab
-            datasetLabel={workspace.datasetLabel}
-            reviewYear={workspace.reviewYear}
-            plan={workspace.plan}
+            datasetLabel={verifiedWorkspace.datasetLabel}
+            reviewYear={verifiedWorkspace.reviewYear}
+            plan={verifiedWorkspace.plan}
             isGenerating={isGeneratingPlan}
             error={planError}
+            groundingNotice={planGroundingNotice}
             onUpdatePlan={(nextPlan: NextYearPlan) =>
               setWorkspace((prev) => ({ ...prev, plan: nextPlan }))
             }
             onRegeneratePlan={(cap) => void handleRegeneratePlan(cap)}
             onDismissError={() => setPlanError(null)}
             onInspectEvidence={handleInspectEvidence}
+            onChallenge={setChallengeTarget}
           />
         )}
 
         {activeTab === 'story' && (
           <ShareableStoryTab
-            reviewYear={workspace.reviewYear}
-            chunks={workspace.chunks}
-            story={workspace.story}
+            reviewYear={verifiedWorkspace.reviewYear}
+            chunks={verifiedWorkspace.chunks}
+            story={verifiedWorkspace.story}
             isGenerating={isGeneratingStory}
             error={storyError}
+            groundingNotice={storyGroundingNotice}
             onGenerateStory={() => void handleGenerateStory()}
             onDismissError={() => setStoryError(null)}
             onInspectEvidence={handleInspectEvidence}
+            onChallenge={setChallengeTarget}
           />
         )}
       </main>
 
       <footer className="border-t border-stone-200 bg-white">
         <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-stone-500">
-          <span>Year-in-Review Analyst · Evidence-grounded reflection saved locally in your browser</span>
+          <span>
+            Year-in-Review Analyst · Evidence-grounded reflection saved locally in your browser
+          </span>
           <span className="font-mono tabular-nums">
-            {workspace.chunks.length} artifacts · {workspace.chunks.filter((c) => c.isPrivate).length} private · {workspace.adjustments.length} overrides
+            {verifiedWorkspace.chunks.length} artifacts ·{' '}
+            {verifiedWorkspace.chunks.filter((c) => c.isPrivate).length} private ·{' '}
+            {verifiedWorkspace.adjustments.length} overrides
           </span>
         </div>
       </footer>
@@ -584,8 +796,9 @@ export default function App() {
       <EvidenceDrawer
         chunk={inspectedChunk}
         relatedIds={inspectedGroupIds}
-        allChunks={workspace.chunks}
-        onClose={() => setInspectedId(null)}
+        allChunks={verifiedWorkspace.chunks}
+        claimContext={inspectedContext}
+        onClose={handleCloseEvidenceDrawer}
         onSelectId={(id) => setInspectedId(id)}
         onTogglePrivacy={handleToggleChunkPrivacy}
       />

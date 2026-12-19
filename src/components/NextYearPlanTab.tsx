@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Download,
   Edit3,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import type {
@@ -20,7 +22,13 @@ import {
   exportPlanAsMarkdown,
   triggerFileDownload,
 } from '../lib/exporters';
-import { CitationList, InlineErrorBanner, StatusBadge } from './EditorialBadges';
+import type { ChallengeTarget } from './ChallengeModal';
+import {
+  AdjustmentDiffView,
+  CitationList,
+  InlineErrorBanner,
+  StatusBadge,
+} from './EditorialBadges';
 
 interface NextYearPlanTabProps {
   datasetLabel: string;
@@ -28,10 +36,12 @@ interface NextYearPlanTabProps {
   plan: NextYearPlan | null;
   isGenerating: boolean;
   error: string | null;
+  groundingNotice?: string | null;
   onUpdatePlan: (updated: NextYearPlan) => void;
   onRegeneratePlan: (capacityLevel: number) => void;
   onDismissError: () => void;
-  onInspectEvidence: (id: string, groupIds?: string[]) => void;
+  onInspectEvidence: (id: string, groupIds?: string[], claimContext?: string) => void;
+  onChallenge?: (target: ChallengeTarget) => void;
 }
 
 function getCapacityBand(level: number): string {
@@ -46,10 +56,12 @@ export function NextYearPlanTab({
   plan,
   isGenerating,
   error,
+  groundingNotice,
   onUpdatePlan,
   onRegeneratePlan,
   onDismissError,
   onInspectEvidence,
+  onChallenge,
 }: NextYearPlanTabProps) {
   const nextYear = reviewYear + 1;
   const [sliderValue, setSliderValue] = useState<number>(plan?.capacityLevel ?? 65);
@@ -176,6 +188,13 @@ export function NextYearPlanTab({
         />
       )}
 
+      {groundingNotice && (
+        <div className="px-4 py-3 bg-[#FFFBEB] border border-[#FDE68A] rounded-md text-xs text-[#92400E] flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{groundingNotice}</span>
+        </div>
+      )}
+
       {/* Header & Exports */}
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-stone-200">
         <div className="max-w-2xl">
@@ -298,20 +317,49 @@ export function NextYearPlanTab({
                         {q.theme}
                       </h3>
                       <p className="text-xs text-stone-700 leading-relaxed">{q.focus}</p>
+                      {q.adjustmentNote && (
+                        <AdjustmentDiffView
+                          before={q.previousClaim}
+                          after={q.focus}
+                          note={q.adjustmentNote}
+                        />
+                      )}
                     </>
                   )}
                 </div>
 
                 <div className="pt-3 border-t border-stone-100 flex items-center justify-between gap-2">
-                  <CitationList ids={q.evidence_ids} onInspect={onInspectEvidence} />
-                  <button
-                    type="button"
-                    onClick={() => setEditingId(isEditing ? null : q.id)}
-                    aria-label={isEditing ? `Save ${q.quarter} theme` : `Edit ${q.quarter} theme`}
-                    className="p-1.5 text-stone-500 hover:text-stone-950 hover:bg-stone-100 rounded shrink-0"
-                  >
-                    {isEditing ? <Check className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
-                  </button>
+                  <CitationList
+                    ids={q.evidence_ids}
+                    onInspect={(id, groupIds) => onInspectEvidence(id, groupIds, `${q.quarter}: ${q.theme}`)}
+                  />
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onChallenge && !isEditing && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChallenge({
+                            targetId: q.id,
+                            targetTitle: `${q.quarter}: ${q.theme}`,
+                            targetSection: 'plan',
+                            originalClaim: q.focus,
+                          })
+                        }
+                        aria-label={`Challenge ${q.quarter} theme`}
+                        className="p-1.5 text-stone-500 hover:text-[#1E3A8A] hover:bg-[#EFF6FF] rounded"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setEditingId(isEditing ? null : q.id)}
+                      aria-label={isEditing ? `Save ${q.quarter} theme` : `Edit ${q.quarter} theme`}
+                      className="p-1.5 text-stone-500 hover:text-stone-950 hover:bg-stone-100 rounded shrink-0"
+                    >
+                      {isEditing ? <Check className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
                 </div>
               </article>
             );
@@ -383,12 +431,39 @@ export function NextYearPlanTab({
                         Target Metric: {bet.metric}
                       </p>
                       <p className="text-sm text-stone-700 leading-relaxed">{bet.rationale}</p>
+                      {bet.adjustmentNote && (
+                        <AdjustmentDiffView
+                          before={bet.previousClaim}
+                          after={bet.rationale}
+                          note={bet.adjustmentNote}
+                        />
+                      )}
                     </>
                   )}
 
                   <div className="pt-3 border-t border-stone-100 flex items-center justify-between gap-3">
-                    <CitationList ids={bet.evidence_ids} onInspect={onInspectEvidence} />
+                    <CitationList
+                      ids={bet.evidence_ids}
+                      onInspect={(id, groupIds) => onInspectEvidence(id, groupIds, bet.title)}
+                    />
                     <div className="flex items-center gap-1.5">
+                      {onChallenge && !isEditing && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChallenge({
+                              targetId: bet.id,
+                              targetTitle: bet.title,
+                              targetSection: 'plan',
+                              originalClaim: bet.rationale,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-stone-700 bg-[#FAF9F7] border border-stone-200 rounded hover:border-stone-400"
+                        >
+                          <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+                          Reshape
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setEditingId(isEditing ? null : bet.id)}
@@ -453,11 +528,21 @@ export function NextYearPlanTab({
                     <>
                       <h3 className="text-sm font-semibold text-stone-950">{item.habit}</h3>
                       <p className="text-xs text-stone-700 leading-relaxed">{item.whyStop}</p>
+                      {item.adjustmentNote && (
+                        <AdjustmentDiffView
+                          before={item.previousClaim}
+                          after={item.whyStop}
+                          note={item.adjustmentNote}
+                        />
+                      )}
                     </>
                   )}
 
                   <div className="pt-3 border-t border-stone-100 flex items-center justify-between gap-2">
-                    <CitationList ids={item.evidence_ids} onInspect={onInspectEvidence} />
+                    <CitationList
+                      ids={item.evidence_ids}
+                      onInspect={(id, groupIds) => onInspectEvidence(id, groupIds, item.habit)}
+                    />
                     <button
                       type="button"
                       onClick={() => setEditingId(isEditing ? null : item.id)}
@@ -518,7 +603,10 @@ export function NextYearPlanTab({
                     </>
                   )}
                   <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
-                    <CitationList ids={r.evidence_ids} onInspect={onInspectEvidence} />
+                    <CitationList
+                      ids={r.evidence_ids}
+                      onInspect={(id, groupIds) => onInspectEvidence(id, groupIds, r.risk)}
+                    />
                     <button
                       type="button"
                       onClick={() => setEditingId(isEditing ? null : r.id)}
@@ -576,7 +664,10 @@ export function NextYearPlanTab({
                     </>
                   )}
                   <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
-                    <CitationList ids={a.evidence_ids} onInspect={onInspectEvidence} />
+                    <CitationList
+                      ids={a.evidence_ids}
+                      onInspect={(id, groupIds) => onInspectEvidence(id, groupIds, a.assumption)}
+                    />
                     <button
                       type="button"
                       onClick={() => setEditingId(isEditing ? null : a.id)}

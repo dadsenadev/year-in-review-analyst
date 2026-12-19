@@ -6,12 +6,12 @@ import type {
   ShareableStory,
   YearAnalysis,
 } from '../types/review.ts';
+import { partitionPrivacyChunks } from '../lib/evidenceValidation.ts';
 import {
-  partitionPrivacyChunks,
-  sanitizeShareableStory,
-  validateNextYearPlan,
-  validateYearAnalysis,
-} from '../lib/evidenceValidation.ts';
+  verifyNextYearPlanGrounding,
+  verifyShareableStoryGrounding,
+  verifyYearAnalysisGrounding,
+} from '../lib/groundingVerifier.ts';
 
 export const DEFAULT_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
@@ -808,10 +808,10 @@ Return structured JSON matching the exact schema with 12 monthlyTimeline entries
       isAiGenerated: true,
     };
 
-    const validated = validateYearAnalysis(assembled, chunks);
+    const validated = verifyYearAnalysisGrounding(assembled, chunks);
     return {
       analysis: validated.analysis,
-      downgradedCount: validated.downgradedCount,
+      downgradedCount: validated.report.downgradedClaimCount,
       modelUsed,
     };
   }
@@ -878,7 +878,7 @@ Return JSON with 4 quarterlyThemes (Q1-Q4), 3-4 concreteBets, 3 stopDoing items,
       isAiGenerated: true,
     };
 
-    return validateNextYearPlan(assembled, chunks);
+    return verifyNextYearPlanGrounding(assembled, chunks).plan;
   }
 
   async generateShareableStory(request: GenerateStoryRequest): Promise<ShareableStory> {
@@ -935,7 +935,7 @@ Return JSON with title, subtitle, audienceNote, and 4-5 slides (each with id, ki
       redactedChunkIds: [],
     };
 
-    return sanitizeShareableStory(assembled, strictlyPublic);
+    return verifyShareableStoryGrounding(assembled, strictlyPublic).story;
   }
 
   async *streamAnalystChat(request: StreamChatRequest): AsyncGenerator<ChatStreamEvent> {

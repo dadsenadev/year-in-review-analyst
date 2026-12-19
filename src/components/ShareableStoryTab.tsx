@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -9,6 +10,7 @@ import {
   Download,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { EvidenceChunk, ShareableStory } from '../types/review';
 import { partitionPrivacyChunks } from '../lib/evidenceValidation';
@@ -17,7 +19,14 @@ import {
   exportStoryAsMarkdown,
   triggerFileDownload,
 } from '../lib/exporters';
-import { CitationList, InlineErrorBanner, PrivateBadge } from './EditorialBadges';
+import type { ChallengeTarget } from './ChallengeModal';
+import {
+  AdjustmentDiffView,
+  CitationList,
+  InlineErrorBanner,
+  PrivateBadge,
+  StatusBadge,
+} from './EditorialBadges';
 
 interface ShareableStoryTabProps {
   reviewYear: number;
@@ -25,9 +34,11 @@ interface ShareableStoryTabProps {
   story: ShareableStory | null;
   isGenerating: boolean;
   error: string | null;
+  groundingNotice?: string | null;
   onGenerateStory: () => void;
   onDismissError: () => void;
-  onInspectEvidence: (id: string, groupIds?: string[]) => void;
+  onInspectEvidence: (id: string, groupIds?: string[], claimContext?: string) => void;
+  onChallenge?: (target: ChallengeTarget) => void;
 }
 
 export function ShareableStoryTab({
@@ -36,9 +47,11 @@ export function ShareableStoryTab({
   story,
   isGenerating,
   error,
+  groundingNotice,
   onGenerateStory,
   onDismissError,
   onInspectEvidence,
+  onChallenge,
 }: ShareableStoryTabProps) {
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [showRedacted, setShowRedacted] = useState(false);
@@ -81,6 +94,13 @@ export function ShareableStoryTab({
           onDismiss={onDismissError}
           retryLabel="Retry Story Generation"
         />
+      )}
+
+      {groundingNotice && (
+        <div className="px-4 py-3 bg-[#FFFBEB] border border-[#FDE68A] rounded-md text-xs text-[#92400E] flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{groundingNotice}</span>
+        </div>
       )}
 
       {/* Header */}
@@ -280,11 +300,19 @@ export function ShareableStoryTab({
                     Slide {String(safeSlideIndex + 1).padStart(2, '0')} /{' '}
                     {String(story.slides.length).padStart(2, '0')} · {activeSlide.kicker}
                   </span>
-                  {activeSlide.keyStat && (
-                    <span className="font-mono font-semibold text-[#1E3A8A] tabular-nums">
-                      {activeSlide.keyStat}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-2.5">
+                    {activeSlide.keyStat && (
+                      <span className="font-mono font-semibold text-[#1E3A8A] tabular-nums">
+                        {activeSlide.keyStat}
+                      </span>
+                    )}
+                    <StatusBadge
+                      status={
+                        activeSlide.status ??
+                        (activeSlide.evidence_ids.length > 0 ? 'evidence_backed' : 'thin_evidence')
+                      }
+                    />
+                  </div>
                 </div>
 
                 <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-stone-950 leading-tight">
@@ -294,15 +322,42 @@ export function ShareableStoryTab({
                 <p className="text-base leading-relaxed text-stone-700 max-w-prose">
                   {activeSlide.body}
                 </p>
+
+                {activeSlide.adjustmentNote && (
+                  <AdjustmentDiffView
+                    before={activeSlide.previousClaim}
+                    after={activeSlide.body}
+                    note={activeSlide.adjustmentNote}
+                  />
+                )}
               </div>
 
               <div className="mt-8 pt-4 border-t border-stone-200 flex flex-wrap items-center justify-between gap-4">
                 <CitationList
                   ids={activeSlide.evidence_ids}
-                  onInspect={onInspectEvidence}
+                  onInspect={(id, groupIds) =>
+                    onInspectEvidence(id, groupIds, activeSlide.headline)
+                  }
                 />
 
                 <div className="flex items-center gap-2">
+                  {onChallenge && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChallenge({
+                          targetId: activeSlide.id,
+                          targetTitle: activeSlide.headline,
+                          targetSection: 'story',
+                          originalClaim: activeSlide.body,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-stone-700 bg-[#FAF9F7] border border-stone-300 rounded hover:bg-stone-100 transition-colors whitespace-nowrap"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                      Challenge / Reshape
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={safeSlideIndex === 0}

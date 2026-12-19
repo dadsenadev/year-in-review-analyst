@@ -13,6 +13,18 @@ export type DatasetId = 'solo-builder' | 'engineering-team' | 'custom';
 
 export type ClaimStatus = 'evidence_backed' | 'adjusted' | 'thin_evidence';
 
+export type EvidenceMetadataValue = string | number | boolean | string[] | null;
+
+export interface EvidenceMetadata {
+  format?: 'csv' | 'json' | 'ndjson' | 'ics' | 'markdown' | 'txt';
+  missingDate?: boolean;
+  rowNumber?: number;
+  entryIndex?: number;
+  sectionIndex?: number;
+  truncated?: boolean;
+  [key: string]: EvidenceMetadataValue | undefined;
+}
+
 export interface EvidenceChunk {
   id: string;
   sourceFile: string;
@@ -20,19 +32,38 @@ export interface EvidenceChunk {
   timestamp: string; // ISO YYYY-MM-DD or YYYY-MM-DDTHH:mm
   title: string;
   excerpt: string;
+  metadata?: EvidenceMetadata;
   isPrivate: boolean;
   tags?: string[];
+}
+
+export interface AdjustmentDiffEntry {
+  surface: 'overview' | 'plan' | 'story' | 'chat';
+  itemId: string;
+  itemTitle: string;
+  before: string;
+  after: string;
 }
 
 export interface AnalystAdjustment {
   id: string;
   targetId: string;
   targetTitle: string;
-  targetSection: 'turning_point' | 'pattern' | 'blind_spot' | 'synthesis' | 'chat' | 'plan';
+  targetSection:
+    | 'turning_point'
+    | 'pattern'
+    | 'blind_spot'
+    | 'synthesis'
+    | 'chat'
+    | 'plan'
+    | 'story';
   originalClaim: string;
   userOverride: string;
   rationale: string;
   createdAt: string;
+  affectedSurfaces?: Array<'overview' | 'plan' | 'story' | 'chat'>;
+  resynthesisMode?: 'gemini' | 'local';
+  diffs?: AdjustmentDiffEntry[];
 }
 
 export interface MonthlyMetric {
@@ -54,6 +85,7 @@ export interface TurningPoint {
   evidence_ids: string[];
   status: ClaimStatus;
   adjustmentNote?: string;
+  previousClaim?: string;
 }
 
 export interface PatternSignal {
@@ -64,6 +96,7 @@ export interface PatternSignal {
   evidence_ids: string[];
   status: ClaimStatus;
   adjustmentNote?: string;
+  previousClaim?: string;
 }
 
 export interface BlindSpot {
@@ -74,6 +107,7 @@ export interface BlindSpot {
   evidence_ids: string[];
   status: ClaimStatus;
   adjustmentNote?: string;
+  previousClaim?: string;
 }
 
 export interface ThinEvidenceDisclosure {
@@ -96,6 +130,7 @@ export interface YearAnalysis {
     evidence_ids: string[];
     status: ClaimStatus;
     adjustmentNote?: string;
+    previousClaim?: string;
   };
   monthlyTimeline: MonthlyMetric[];
   turningPoints: TurningPoint[];
@@ -111,6 +146,8 @@ export interface QuarterlyTheme {
   focus: string;
   evidence_ids: string[];
   status: ClaimStatus;
+  adjustmentNote?: string;
+  previousClaim?: string;
 }
 
 export interface ConcreteBet {
@@ -121,6 +158,8 @@ export interface ConcreteBet {
   rationale: string;
   evidence_ids: string[];
   status: ClaimStatus;
+  adjustmentNote?: string;
+  previousClaim?: string;
 }
 
 export interface StopDoingItem {
@@ -129,6 +168,8 @@ export interface StopDoingItem {
   whyStop: string;
   evidence_ids: string[];
   status: ClaimStatus;
+  adjustmentNote?: string;
+  previousClaim?: string;
 }
 
 export interface RiskMitigation {
@@ -137,6 +178,8 @@ export interface RiskMitigation {
   mitigation: string;
   evidence_ids: string[];
   status: ClaimStatus;
+  adjustmentNote?: string;
+  previousClaim?: string;
 }
 
 export interface PlanAssumption {
@@ -145,6 +188,8 @@ export interface PlanAssumption {
   verificationCheck: string;
   evidence_ids: string[];
   status: ClaimStatus;
+  adjustmentNote?: string;
+  previousClaim?: string;
 }
 
 export interface NextYearPlan {
@@ -166,6 +211,9 @@ export interface StorySlide {
   body: string;
   keyStat?: string;
   evidence_ids: string[];
+  status?: ClaimStatus;
+  adjustmentNote?: string;
+  previousClaim?: string;
 }
 
 export interface ShareableStory {
@@ -184,10 +232,13 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   citedIds: string[];
+  strippedCitationIds?: string[];
+  groundingStatus?: ClaimStatus;
   timestamp: string;
   isStreaming?: boolean;
   adjustmentId?: string;
   adjustmentNote?: string;
+  previousClaim?: string;
 }
 
 export interface WorkspaceState {

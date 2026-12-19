@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { MessageSquare, Send, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { AlertTriangle, FileSearch, MessageSquare, Send, SlidersHorizontal, Trash2 } from 'lucide-react';
 import type { AnalystAdjustment, ChatMessage, EvidenceChunk } from '../types/review';
 import type { ChallengeTarget } from './ChallengeModal';
-import { CitationList, InlineErrorBanner, StatusBadge } from './EditorialBadges';
+import { AdjustmentDiffView, CitationList, InlineErrorBanner, StatusBadge } from './EditorialBadges';
 
 interface AskChallengeTabProps {
   chunks: EvidenceChunk[];
@@ -15,7 +15,7 @@ interface AskChallengeTabProps {
   onRetryLast: () => void;
   onDismissError: () => void;
   onClearChat: () => void;
-  onInspectEvidence: (id: string, groupIds?: string[]) => void;
+  onInspectEvidence: (id: string, groupIds?: string[], claimContext?: string) => void;
   onChallenge: (target: ChallengeTarget) => void;
   onDeleteAdjustment: (id: string) => void;
 }
@@ -186,10 +186,14 @@ export function AskChallengeTab({
                         <span className={isUser ? 'text-stone-300 font-medium' : 'text-stone-500 font-medium'}>
                           {isUser ? 'You' : 'Year-in-Review Analyst'}
                         </span>
-                        {!isUser && msg.adjustmentId && <StatusBadge status="adjusted" />}
-                        {!isUser && !msg.adjustmentId && !msg.isStreaming && (
+                        {!isUser && !msg.isStreaming && (
                           <StatusBadge
-                            status={msg.citedIds.length > 0 ? 'evidence_backed' : 'thin_evidence'}
+                            status={
+                              msg.adjustmentId
+                                ? 'adjusted'
+                                : msg.groundingStatus ??
+                                  (msg.citedIds.length > 0 ? 'evidence_backed' : 'thin_evidence')
+                            }
                           />
                         )}
                       </div>
@@ -200,37 +204,72 @@ export function AskChallengeTab({
                         <RenderGroundedText
                           text={msg.content || (msg.isStreaming ? 'Reviewing evidence…' : '')}
                           validIds={validIdSet}
-                          onInspect={(id) => onInspectEvidence(id, msg.citedIds)}
+                          onInspect={(id) =>
+                            onInspectEvidence(id, msg.citedIds, 'Analyst Chat Reply')
+                          }
                         />
                       )}
 
+                      {!isUser && !msg.isStreaming && msg.strippedCitationIds && msg.strippedCitationIds.length > 0 && (
+                        <div className="mt-3 px-3 py-2 bg-[#FFFBEB] border border-[#FDE68A] rounded text-xs text-[#92400E] flex items-center gap-2">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            Grounding verifier stripped unverified citation ID(s):{' '}
+                            <span className="font-mono">{msg.strippedCitationIds.join(', ')}</span>
+                          </span>
+                        </div>
+                      )}
+
                       {!isUser && msg.adjustmentNote && (
-                        <p className="mt-3 text-xs text-[#1E3A8A] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-2 rounded">
-                          <strong>Adjusted by You:</strong> {msg.adjustmentNote}
-                        </p>
+                        <div className="mt-3">
+                          <AdjustmentDiffView
+                            before={msg.previousClaim}
+                            after={msg.adjustmentNote}
+                          />
+                        </div>
                       )}
 
                       {!isUser && !msg.isStreaming && (
                         <div className="mt-4 pt-3 border-t border-stone-200 flex flex-wrap items-center justify-between gap-3">
                           <CitationList
                             ids={msg.citedIds}
-                            onInspect={(id) => onInspectEvidence(id, msg.citedIds)}
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onChallenge({
-                                targetId: msg.id,
-                                targetTitle: 'Analyst Chat Reply',
-                                targetSection: 'chat',
-                                originalClaim: msg.content.slice(0, 260),
-                              })
+                            onInspect={(id) =>
+                              onInspectEvidence(id, msg.citedIds, 'Analyst Chat Reply')
                             }
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-stone-700 bg-white border border-stone-300 rounded hover:bg-stone-100 transition-colors whitespace-nowrap"
-                          >
-                            <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
-                            Challenge / Reshape
-                          </button>
+                          />
+                          <div className="flex items-center gap-2">
+                            {msg.citedIds.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onInspectEvidence(
+                                    msg.citedIds[0],
+                                    msg.citedIds,
+                                    'Analyst Chat Reply'
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#1E3A8A] bg-[#EFF6FF] border border-[#BFDBFE] rounded hover:bg-[#1E3A8A] hover:text-white transition-colors whitespace-nowrap"
+                              >
+                                <FileSearch className="w-3 h-3" aria-hidden="true" />
+                                Evidence Drawer ({msg.citedIds.length})
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onChallenge({
+                                  targetId: msg.id,
+                                  targetTitle: 'Analyst Chat Reply',
+                                  targetSection: 'chat',
+                                  originalClaim: msg.content.slice(0, 260),
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-stone-700 bg-white border border-stone-300 rounded hover:bg-stone-100 transition-colors whitespace-nowrap"
+                            >
+                              <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+                              Challenge / Reshape
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -315,6 +354,17 @@ export function AskChallengeTab({
                         {adj.targetTitle}
                       </p>
                       <p className="text-xs text-[#1E3A8A] leading-snug">{adj.userOverride}</p>
+                      <p className="text-[11px] text-stone-500 font-mono tabular-nums">
+                        {new Date(adj.createdAt).toLocaleString('en-US', {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: 'numeric',
+                          minute: '2-digit',
+                        })}
+                        {adj.diffs && adj.diffs.length > 0
+                          ? ` · ${adj.diffs.length} diff${adj.diffs.length > 1 ? 's' : ''}`
+                          : ''}
+                      </p>
                     </div>
                     <button
                       type="button"

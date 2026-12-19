@@ -100,6 +100,22 @@ export function ChallengeModal({
             >
               Your Reframing or Re-Weighting
             </label>
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {[
+                'Re-weight this high-drain period as intentional high-leverage shipping rather than burnout.',
+                'Downgrade the impact of this event—it was a one-off anomaly, not a recurring pattern.',
+                'Prioritize this constraint as a hard guardrail in next year’s quarterly plan.',
+              ].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setUserOverride(preset)}
+                  className="text-left px-2 py-1 text-[11px] text-[#1E3A8A] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded transition-colors"
+                >
+                  {preset.slice(0, 62)}…
+                </button>
+              ))}
+            </div>
             <textarea
               id="challenge-override"
               rows={3}
@@ -135,7 +151,7 @@ export function ChallengeModal({
               className="mt-0.5 rounded border-stone-300 text-[#1E3A8A] focus:ring-[#1E3A8A]"
             />
             <span>
-              Immediately re-run Gemini analysis on affected overview summaries so this adjustment propagates into insights and plans.
+              Re-synthesize affected Year Overview summaries, Next-Year Plan items, and Shareable Story slides with Gemini (applies immediate local re-weighting right away and upgrades with live Gemini output).
             </span>
           </label>
 

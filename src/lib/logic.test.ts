@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  INGESTION_LIMITS,
+  parseArtifactBatch,
   parseArtifactFile,
   parseCsvRows,
   normalizeTimestamp,
-} from './parsers';
+} from '../parsers';
 import {
   applyDateRangePrivacy,
   computeMonthlyCoverage,
@@ -13,15 +15,33 @@ import {
   sanitizeShareableStory,
   validateYearAnalysis,
 } from './evidenceValidation';
+import {
+  applyLocalChallengeResynthesis,
+  reconcileLiveResynthesis,
+} from './challengeResynthesis';
 import { exportPlanAsMarkdown, exportStoryAsHtml, exportStoryAsMarkdown } from './exporters';
 import { parseSseEventBlock } from './geminiClient';
+import {
+  verifyChatMessageGrounding,
+  verifyNextYearPlanGrounding,
+  verifyShareableStoryGrounding,
+  verifyWorkspaceGrounding,
+  verifyYearAnalysisGrounding,
+} from './groundingVerifier';
 import {
   createGeminiService,
   parseStructuredJsonResponse,
   type GeminiClientLike,
 } from '../services/geminiService';
 import { SAMPLE_DATASETS } from '../data/sampleDatasets';
-import type { ShareableStory, YearAnalysis } from '../types/review';
+import type {
+  AnalystAdjustment,
+  ChatMessage,
+  NextYearPlan,
+  ShareableStory,
+  WorkspaceState,
+  YearAnalysis,
+} from '../types/review';
 
 test('CSV parser handles quoted commas, headers, and private flags', () => {
   const csv = [
@@ -299,4 +319,325 @@ test('GeminiAnalystService streams chat with fallback when primary stream fails 
 
   assert.equal(deltas.join(''), 'February was toughest due to [ev-03] and [ev-04].');
   assert.equal(doneEvent?.fullText, 'February was toughest due to [ev-03] and [ev-04].');
+});
+
+test('src/parsers handles malformed CSV rows, missing dates, and populates normalized metadata', () => {
+  const csv = [
+    'Date,Title,Amount,Notes,Private',
+    '2026-03-14,"Cloud Spend","$900","Retry loop spike",false',
+    'bad-single-garbage-cell-row',
+    ',Missing Date Entry,"$120","No date provided",false',
+    '2026-06-05,"Ragged Row","$45","Extra trailing field",false,overflow-val',
+  ].join('\n');
+
+  const res = parseArtifactFile('expenses.csv', csv);
+  assert.equal(res.chunks.length, 3);
+  assert.equal(res.skippedCount, 1);
+  assert.equal(res.missingDateCount, 1);
+  assert.equal(res.chunks[0].metadata?.format, 'csv');
+  assert.equal(res.chunks[0].metadata?.amount, 900);
+  assert.equal(res.chunks[0].metadata?.missingDate, false);
+  assert.equal(res.chunks[1].metadata?.missingDate, true);
+  assert.equal(res.chunks[2].metadata?.columnMismatch, true);
+  assert.ok(res.warnings.some((w) => /malformed or ragged/i.test(w)));
+  assert.ok(res.warnings.some((w) => /missing or unparseable dates/i.test(w)));
+});
+
+test('src/parsers handles malformed NDJSON lines, unclosed ICS events, and oversized text splitting', () => {
+  const ndjson = [
+    JSON.stringify({ date: '2026-04-01', title: 'Valid Line 1', body: 'Clean entry', sprint: 8 }),
+    '{corrupted line without closing brace',
+    JSON.stringify({ title: 'Valid Line 2 (No Date)', body: 'Still recovered' }),
+  ].join('\n');
+
+  const ndRes = parseArtifactFile('events.ndjson', ndjson);
+  assert.equal(ndRes.chunks.length, 2);
+  assert.equal(ndRes.skippedCount, 1);
+  assert.equal(ndRes.missingDateCount, 1);
+  assert.equal(ndRes.chunks[0].metadata?.format, 'ndjson');
+  assert.equal(ndRes.chunks[0].metadata?.sprint, 8);
+  assert.equal(ndRes.chunks[1].metadata?.missingDate, true);
+
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'BEGIN:VEVENT',
+    'DTSTART:20260512T090000Z',
+    'DTEND:20260512T103000Z',
+    'SUMMARY:Architecture Review',
+    'LOCATION:Zoom',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'SUMMARY:Unclosed Corrupt Event',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  const icsRes = parseArtifactFile('team-cal.ics', ics);
+  assert.equal(icsRes.chunks.length, 1);
+  assert.equal(icsRes.skippedCount, 1);
+  assert.equal(icsRes.chunks[0].metadata?.durationMinutes, 90);
+  assert.equal(icsRes.chunks[0].metadata?.location, 'Zoom');
+
+  const longParagraph = '2026-08-10 Long log. ' + 'Deep work architecture sentence. '.repeat(90);
+  const txtRes = parseArtifactFile('journal.txt', longParagraph);
+  assert.ok(txtRes.chunks.length >= 2);
+  assert.equal(txtRes.chunks[0].metadata?.format, 'txt');
+  assert.ok(txtRes.warnings.some((w) => /split oversized/i.test(w)));
+});
+
+test('parseArtifactBatch isolates oversized and broken files per-file without blocking valid files', async () => {
+  const oversizedFile = {
+    name: 'huge-export.csv',
+    size: INGESTION_LIMITS.maxFileSizeBytes + 1024,
+    text: async () => {
+      throw new Error('Should not read oversized file into memory');
+    },
+  };
+  const brokenJsonFile = {
+    name: 'corrupt.json',
+    size: 24,
+    text: async () => '{invalid json',
+  };
+  const validMdFile = {
+    name: 'notes.md',
+    size: 120,
+    text: async () => '## 2026-05-03 Pricing Pivot\nCut low-value tier and closed annual deals.',
+  };
+
+  const { chunks, outcomes } = await parseArtifactBatch([
+    oversizedFile,
+    brokenJsonFile,
+    validMdFile,
+  ]);
+
+  assert.equal(outcomes.length, 3);
+  assert.equal(outcomes[0].ok, false);
+  assert.match(outcomes[0].error ?? '', /too large/i);
+  assert.equal(outcomes[1].ok, false);
+  assert.match(outcomes[1].error ?? '', /invalid json/i);
+  assert.equal(outcomes[2].ok, true);
+  assert.equal(chunks.length, 1);
+  assert.equal(chunks[0].timestamp, '2026-05-03');
+  assert.equal(chunks[0].metadata?.format, 'markdown');
+});
+
+test('Built-in Solo Builder and Engineering Team datasets carry metadata and trigger missing/thin-month disclosures', () => {
+  const solo = SAMPLE_DATASETS['solo-builder'];
+  const team = SAMPLE_DATASETS['engineering-team'];
+
+  assert.ok(solo.chunks.every((c) => Boolean(c.metadata && c.metadata.format)));
+  assert.ok(team.chunks.every((c) => Boolean(c.metadata && c.metadata.format)));
+
+  const soloCoverage = computeMonthlyCoverage(solo.chunks);
+  assert.deepEqual(soloCoverage.missingMonths, ['Apr', 'Oct']);
+  assert.deepEqual(soloCoverage.sparseMonths, ['Jul', 'Aug']);
+
+  const teamCoverage = computeMonthlyCoverage(team.chunks);
+  assert.deepEqual(teamCoverage.missingMonths, ['Mar', 'Jul']);
+  assert.deepEqual(teamCoverage.sparseMonths, ['Jan', 'May', 'Oct', 'Dec']);
+
+  // Verify validator auto-generates both missing-month and thin-month disclosures when omitted
+  const strippedAnalysis: YearAnalysis = {
+    ...team.initialAnalysis,
+    thinEvidenceDisclosures: [],
+  };
+  const validated = validateYearAnalysis(strippedAnalysis, team.chunks);
+  assert.ok(validated.analysis.thinEvidenceDisclosures.some((d) => d.id === 'disc-missing-months-auto'));
+  assert.ok(validated.analysis.thinEvidenceDisclosures.some((d) => d.id === 'disc-sparse-months-auto'));
+});
+
+test('Grounding verifier strips invalid evidenceIds and downgrades unsupported analysis, plan, and story claims to Thin Evidence', () => {
+  const bundle = SAMPLE_DATASETS['solo-builder'];
+  const chunks = bundle.chunks;
+
+  // Analysis with both evidenceIds alias and nonexistent citations
+  const rawAnalysis = {
+    ...bundle.initialAnalysis,
+    turningPoints: [
+      {
+        id: 'tp-hallucinated',
+        month: 'April',
+        title: 'Fake April Surge',
+        summary: 'Unsupported claim.',
+        impact: 'win' as const,
+        evidence_ids: [],
+        evidenceIds: ['ev-404', 'ev-999'],
+        status: 'evidence_backed' as const,
+      },
+      {
+        ...bundle.initialAnalysis.turningPoints[0],
+        evidence_ids: ['ev-03', 'ev-fake-1'],
+      },
+    ],
+  } as unknown as YearAnalysis;
+
+  const analysisRes = verifyYearAnalysisGrounding(rawAnalysis, chunks);
+  assert.equal(analysisRes.analysis.turningPoints[0].status, 'thin_evidence');
+  assert.deepEqual(analysisRes.analysis.turningPoints[0].evidence_ids, []);
+  assert.deepEqual(analysisRes.analysis.turningPoints[1].evidence_ids, ['ev-03']);
+  assert.equal(analysisRes.report.downgradedClaimCount, 1);
+  assert.ok(analysisRes.report.strippedCitationIds.includes('ev-404'));
+  assert.ok(analysisRes.report.strippedCitationIds.includes('ev-fake-1'));
+
+  // Plan claim with invalid citations downgraded to Thin Evidence
+  const tamperedPlan: NextYearPlan = {
+    ...bundle.initialPlan,
+    concreteBets: [
+      {
+        ...bundle.initialPlan.concreteBets[0],
+        evidence_ids: ['ev-does-not-exist'],
+        status: 'evidence_backed',
+      },
+    ],
+  };
+  const planRes = verifyNextYearPlanGrounding(tamperedPlan, chunks);
+  assert.equal(planRes.plan.concreteBets[0].status, 'thin_evidence');
+  assert.deepEqual(planRes.plan.concreteBets[0].evidence_ids, []);
+  assert.equal(planRes.report.downgradedClaimCount, 1);
+
+  // Story slide with only private/invalid citations downgraded to Thin Evidence
+  const tamperedStory: ShareableStory = {
+    ...bundle.initialStory,
+    slides: [
+      {
+        id: 'slide-bad',
+        kicker: 'Test',
+        headline: 'Unsupported Slide',
+        body: 'Refers to [ev-05] and [ev-999].',
+        evidence_ids: ['ev-05', 'ev-999'],
+      },
+    ],
+  };
+  const storyRes = verifyShareableStoryGrounding(tamperedStory, chunks);
+  assert.equal(storyRes.story.slides[0].status, 'thin_evidence');
+  assert.deepEqual(storyRes.story.slides[0].evidence_ids, []);
+  assert.equal(storyRes.report.downgradedClaimCount, 1);
+});
+
+test('Grounding verifier strips hallucinated citations from chat replies and re-verifies workspace on chunk deletion', () => {
+  const bundle = SAMPLE_DATASETS['solo-builder'];
+  const chunks = bundle.chunks;
+
+  const mixedReply: ChatMessage = {
+    id: 'msg-1',
+    role: 'assistant',
+    content: 'February churn spiked due to [ev-03] and a fabricated log [ev-999].',
+    citedIds: ['ev-03', 'ev-999'],
+    timestamp: '2026-12-19T00:00:00Z',
+  };
+  const verifiedMixed = verifyChatMessageGrounding(mixedReply, chunks);
+  assert.deepEqual(verifiedMixed.message.citedIds, ['ev-03']);
+  assert.deepEqual(verifiedMixed.message.strippedCitationIds, ['ev-999']);
+  assert.equal(verifiedMixed.message.groundingStatus, 'evidence_backed');
+  assert.ok(!verifiedMixed.message.content.includes('ev-999'));
+
+  const ungroundedReply: ChatMessage = {
+    id: 'msg-2',
+    role: 'assistant',
+    content: 'April was great per [ev-888].',
+    citedIds: ['ev-888'],
+    timestamp: '2026-12-19T00:00:00Z',
+  };
+  const verifiedUngrounded = verifyChatMessageGrounding(ungroundedReply, chunks);
+  assert.deepEqual(verifiedUngrounded.message.citedIds, []);
+  assert.equal(verifiedUngrounded.message.groundingStatus, 'thin_evidence');
+
+  // Re-verify entire workspace after deleting ev-03
+  const workspace: WorkspaceState = {
+    datasetId: 'solo-builder',
+    datasetLabel: bundle.label,
+    reviewYear: 2026,
+    chunks: chunks.filter((c) => c.id !== 'ev-03'),
+    adjustments: [],
+    analysis: bundle.initialAnalysis,
+    plan: bundle.initialPlan,
+    story: bundle.initialStory,
+    chatMessages: [verifiedMixed.message],
+  };
+  const reverified = verifyWorkspaceGrounding(workspace);
+  assert.deepEqual(reverified.chatMessages[0].citedIds, []);
+  assert.equal(reverified.chatMessages[0].groundingStatus, 'thin_evidence');
+});
+
+test('Challenge & Reshape stores AnalystAdjustment and re-synthesizes Overview, Plan, and Story with diffs', () => {
+  const bundle = SAMPLE_DATASETS['solo-builder'];
+  const beforeWorkspace: WorkspaceState = {
+    datasetId: 'solo-builder',
+    datasetLabel: bundle.label,
+    reviewYear: 2026,
+    chunks: bundle.chunks,
+    adjustments: [],
+    analysis: bundle.initialAnalysis,
+    plan: bundle.initialPlan,
+    story: bundle.initialStory,
+    chatMessages: [],
+  };
+
+  const targetTp = bundle.initialAnalysis.turningPoints.find((t) => t.id === 'tp-solo-3')!;
+  const baseAdjustment: AnalystAdjustment = {
+    id: 'adj-q3-test',
+    targetId: targetTp.id,
+    targetTitle: targetTp.title,
+    targetSection: 'turning_point',
+    originalClaim: targetTp.summary,
+    userOverride: 'Re-weight Q3 V2 crunch as intentional high-leverage shipping rather than burnout.',
+    rationale: 'Planned 3-week V2 launch sprint with recovery taken right after.',
+    createdAt: '2026-12-19T12:00:00.000Z',
+  };
+
+  const { workspace: afterLocal, adjustment } = applyLocalChallengeResynthesis(
+    beforeWorkspace,
+    baseAdjustment
+  );
+
+  // Adjustment persisted with timestamp, rationale, affected surfaces & diffs across all 3 surfaces
+  assert.equal(afterLocal.adjustments.length, 1);
+  assert.equal(adjustment.originalClaim, targetTp.summary);
+  assert.equal(adjustment.createdAt, '2026-12-19T12:00:00.000Z');
+  assert.ok(adjustment.affectedSurfaces?.includes('overview'));
+  assert.ok(adjustment.affectedSurfaces?.includes('plan'));
+  assert.ok(adjustment.affectedSurfaces?.includes('story'));
+  assert.ok((adjustment.diffs?.length ?? 0) >= 3);
+
+  // Overview turning point + executive synthesis updated and marked adjusted with previousClaim
+  const updatedTp = afterLocal.analysis!.turningPoints.find((t) => t.id === 'tp-solo-3')!;
+  assert.equal(updatedTp.status, 'adjusted');
+  assert.equal(updatedTp.impact, 'pivot');
+  assert.equal(updatedTp.previousClaim, targetTp.summary);
+  assert.equal(afterLocal.analysis!.executiveSynthesis.status, 'adjusted');
+  assert.ok(afterLocal.analysis!.executiveSynthesis.previousClaim);
+
+  // Missing month October remains 0 while August energy increases and friction decreases
+  const augBefore = beforeWorkspace.analysis!.monthlyTimeline.find((m) => m.month === 'Aug')!;
+  const augAfter = afterLocal.analysis!.monthlyTimeline.find((m) => m.month === 'Aug')!;
+  const octAfter = afterLocal.analysis!.monthlyTimeline.find((m) => m.month === 'Oct')!;
+  assert.ok(augAfter.energyScore > augBefore.energyScore);
+  assert.ok(augAfter.frictionScore < augBefore.frictionScore);
+  assert.equal(octAfter.energyScore, 0);
+
+  // Plan Q3 theme & Story slide updated with Adjusted status and zero private leaks
+  const q3Plan = afterLocal.plan!.quarterlyThemes.find((q) => q.quarter === 'Q3')!;
+  assert.equal(q3Plan.status, 'adjusted');
+  assert.ok(q3Plan.previousClaim);
+  const adjustedSlide = afterLocal.story!.slides.find((s) => s.status === 'adjusted');
+  assert.ok(adjustedSlide);
+  assert.ok(adjustedSlide.previousClaim);
+  assert.equal(afterLocal.story!.redactedChunkIds.length, 4);
+
+  // Reconciling live Gemini outputs upgrades resynthesisMode to 'gemini' and preserves diffs
+  const liveStory: ShareableStory = {
+    ...bundle.initialStory,
+    slides: bundle.initialStory.slides.map((s, idx) =>
+      idx === bundle.initialStory.slides.length - 1
+        ? { ...s, body: 'Q3 V2 sprint was an intentional high-leverage shipping milestone.' }
+        : s
+    ),
+  };
+  const reconciled = reconcileLiveResynthesis({
+    beforeWorkspace,
+    currentWorkspace: afterLocal,
+    adjustment,
+    liveStory,
+  });
+  assert.equal(reconciled.adjustment.resynthesisMode, 'gemini');
+  assert.ok(reconciled.adjustment.diffs?.some((d) => d.surface === 'story'));
 });

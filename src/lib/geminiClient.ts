@@ -6,12 +6,13 @@ import type {
   ShareableStory,
   YearAnalysis,
 } from '../types/review';
+import { partitionPrivacyChunks } from './evidenceValidation';
 import {
-  partitionPrivacyChunks,
-  sanitizeShareableStory,
-  validateNextYearPlan,
-  validateYearAnalysis,
-} from './evidenceValidation';
+  type GroundingVerificationReport,
+  verifyNextYearPlanGrounding,
+  verifyShareableStoryGrounding,
+  verifyYearAnalysisGrounding,
+} from './groundingVerifier';
 
 const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const MAX_CLIENT_ATTEMPTS = 2;
@@ -145,7 +146,11 @@ export async function runYearAnalysisApi(params: {
   reviewYear: number;
   datasetLabel: string;
   signal?: AbortSignal;
-}): Promise<{ analysis: YearAnalysis; downgradedCount: number }> {
+}): Promise<{
+  analysis: YearAnalysis;
+  downgradedCount: number;
+  report: GroundingVerificationReport;
+}> {
   const raw = await postJsonWithRetry<YearAnalysis>(
     '/api/gemini/analyze',
     {
@@ -157,7 +162,12 @@ export async function runYearAnalysisApi(params: {
     'Year Overview Analysis',
     params.signal
   );
-  return validateYearAnalysis(raw, params.chunks);
+  const verified = verifyYearAnalysisGrounding(raw, params.chunks);
+  return {
+    analysis: verified.analysis,
+    downgradedCount: verified.report.downgradedClaimCount,
+    report: verified.report,
+  };
 }
 
 export async function runNextYearPlanApi(params: {
@@ -168,7 +178,7 @@ export async function runNextYearPlanApi(params: {
   reviewYear: number;
   datasetLabel: string;
   signal?: AbortSignal;
-}): Promise<NextYearPlan> {
+}): Promise<{ plan: NextYearPlan; report: GroundingVerificationReport }> {
   const raw = await postJsonWithRetry<NextYearPlan>(
     '/api/gemini/plan',
     {
@@ -182,7 +192,7 @@ export async function runNextYearPlanApi(params: {
     'Next-Year Plan',
     params.signal
   );
-  return validateNextYearPlan(raw, params.chunks);
+  return verifyNextYearPlanGrounding(raw, params.chunks);
 }
 
 export async function runShareableStoryApi(params: {
@@ -191,7 +201,7 @@ export async function runShareableStoryApi(params: {
   reviewYear: number;
   datasetLabel: string;
   signal?: AbortSignal;
-}): Promise<ShareableStory> {
+}): Promise<{ story: ShareableStory; report: GroundingVerificationReport }> {
   // Strictly exclude private chunks BEFORE sending anything over the wire
   const { publicChunks, privateChunks } = partitionPrivacyChunks(params.chunks);
   if (publicChunks.length === 0) {
@@ -212,7 +222,7 @@ export async function runShareableStoryApi(params: {
     'Shareable Story',
     params.signal
   );
-  return sanitizeShareableStory(raw, params.chunks);
+  return verifyShareableStoryGrounding(raw, params.chunks);
 }
 
 export async function streamAnalystChatApi(params: {

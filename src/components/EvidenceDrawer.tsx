@@ -1,4 +1,5 @@
-import { Calendar, FileText, Lock, Unlock, X } from 'lucide-react';
+import { useEffect } from 'react';
+import { Calendar, ChevronLeft, ChevronRight, FileText, Lock, Unlock, X } from 'lucide-react';
 import type { EvidenceChunk } from '../types/review';
 import { PrivateBadge } from './EditorialBadges';
 
@@ -6,6 +7,7 @@ interface EvidenceDrawerProps {
   chunk: EvidenceChunk | null;
   relatedIds: string[];
   allChunks: EvidenceChunk[];
+  claimContext?: string | null;
   onClose: () => void;
   onSelectId: (id: string) => void;
   onTogglePrivacy: (id: string) => void;
@@ -15,15 +17,26 @@ export function EvidenceDrawer({
   chunk,
   relatedIds,
   allChunks,
+  claimContext,
   onClose,
   onSelectId,
   onTogglePrivacy,
 }: EvidenceDrawerProps) {
+  useEffect(() => {
+    if (!chunk) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [chunk, onClose]);
+
   if (!chunk) return null;
 
   const relatedChunks = relatedIds
     .map((id) => allChunks.find((c) => c.id === id))
     .filter((c): c is EvidenceChunk => Boolean(c));
+  const currentIdx = relatedChunks.findIndex((c) => c.id === chunk.id);
 
   return (
     <div
@@ -39,43 +52,85 @@ export function EvidenceDrawer({
       >
         {/* Header */}
         <div className="px-6 py-5 border-b border-stone-200 flex items-start justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2 text-xs font-mono text-stone-500">
-              <span>Evidence Record</span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-stone-500">
+              <span>Evidence Drawer</span>
               <span aria-hidden="true">·</span>
               <span className="font-semibold text-[#1E3A8A]">{chunk.id}</span>
+              {relatedChunks.length > 1 && currentIdx >= 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Receipt {currentIdx + 1} of {relatedChunks.length}
+                  </span>
+                </>
+              )}
             </div>
             <h2 className="mt-1 font-serif text-xl font-semibold text-stone-950 leading-snug">
               {chunk.title}
             </h2>
+            {claimContext && (
+              <p className="mt-1.5 text-xs text-stone-600 line-clamp-2">
+                Supporting: <strong className="text-stone-900">{claimContext}</strong>
+              </p>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Evidence Drawer"
-            className="p-2 text-stone-500 hover:text-stone-900 hover:bg-stone-100 rounded-md transition-colors"
-          >
-            <X className="w-5 h-5" aria-hidden="true" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {relatedChunks.length > 1 && currentIdx >= 0 && (
+              <>
+                <button
+                  type="button"
+                  disabled={currentIdx <= 0}
+                  onClick={() => onSelectId(relatedChunks[currentIdx - 1].id)}
+                  aria-label="Previous cited evidence"
+                  className="p-1.5 text-stone-600 hover:text-stone-950 hover:bg-stone-100 disabled:opacity-35 rounded-md transition-colors"
+                >
+                  <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  disabled={currentIdx >= relatedChunks.length - 1}
+                  onClick={() => onSelectId(relatedChunks[currentIdx + 1].id)}
+                  aria-label="Next cited evidence"
+                  className="p-1.5 text-stone-600 hover:text-stone-950 hover:bg-stone-100 disabled:opacity-35 rounded-md transition-colors"
+                >
+                  <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Evidence Drawer"
+              className="p-2 text-stone-500 hover:text-stone-900 hover:bg-stone-100 rounded-md transition-colors"
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6">
-          {/* Metadata ledger */}
-          <dl className="grid grid-cols-2 gap-y-4 gap-x-6 pb-6 border-b border-stone-200 text-sm">
-            <div>
-              <dt className="text-xs text-stone-500">Source File</dt>
-              <dd className="mt-1 font-mono text-xs text-stone-900 flex items-center gap-1.5 break-all">
-                <FileText className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
+          {/* Highlighted Source File & Timestamp Receipt */}
+          <dl className="grid grid-cols-2 gap-y-4 gap-x-4 pb-6 border-b border-stone-200 text-sm">
+            <div className="p-3 bg-[#EFF6FF]/60 border border-[#BFDBFE] rounded-md">
+              <dt className="text-[11px] font-medium text-[#1E3A8A]">Source File</dt>
+              <dd className="mt-1 font-mono text-xs font-semibold text-stone-950 flex items-center gap-1.5 break-all">
+                <FileText className="w-3.5 h-3.5 text-[#1E3A8A] shrink-0" aria-hidden="true" />
                 {chunk.sourceFile}
               </dd>
             </div>
-            <div>
-              <dt className="text-xs text-stone-500">Timestamp</dt>
-              <dd className="mt-1 font-mono text-xs tabular-nums text-stone-900 flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
-                {chunk.timestamp}
+            <div className="p-3 bg-[#EFF6FF]/60 border border-[#BFDBFE] rounded-md">
+              <dt className="text-[11px] font-medium text-[#1E3A8A]">Timestamp</dt>
+              <dd className="mt-1 font-mono text-xs font-semibold tabular-nums text-stone-950 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-[#1E3A8A] shrink-0" aria-hidden="true" />
+                <span>{chunk.timestamp}</span>
               </dd>
+              {chunk.metadata?.missingDate && (
+                <span className="mt-1 inline-block text-[10px] font-medium text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] px-1.5 py-0.5 rounded">
+                  Date defaulted
+                </span>
+              )}
             </div>
             <div>
               <dt className="text-xs text-stone-500">Artifact Category</dt>
@@ -108,6 +163,27 @@ export function EvidenceDrawer({
               </p>
             </div>
           </div>
+
+          {/* Normalized Metadata */}
+          {chunk.metadata && Object.keys(chunk.metadata).length > 0 && (
+            <div>
+              <h3 className="text-xs font-semibold text-stone-500 mb-2.5">
+                Normalized Metadata
+              </h3>
+              <dl className="grid grid-cols-2 gap-2 text-xs bg-[#FAF9F7] border border-stone-200 rounded-md p-3.5">
+                {Object.entries(chunk.metadata)
+                  .filter(([, val]) => val !== undefined && val !== null)
+                  .map(([key, val]) => (
+                    <div key={key} className="min-w-0">
+                      <dt className="font-mono text-[11px] text-stone-500 truncate">{key}</dt>
+                      <dd className="font-mono text-xs text-stone-900 truncate">
+                        {Array.isArray(val) ? val.join(', ') : String(val)}
+                      </dd>
+                    </div>
+                  ))}
+              </dl>
+            </div>
+          )}
 
           {/* Privacy toggle right inside drawer */}
           <div className="p-4 bg-stone-50 border border-stone-200 rounded-md flex items-center justify-between gap-4">
