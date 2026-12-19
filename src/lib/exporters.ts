@@ -1,4 +1,5 @@
 import type { EvidenceChunk, NextYearPlan, ShareableStory } from '../types/review';
+import { partitionPrivacyChunks, sanitizeShareableStory } from './evidenceValidation';
 
 export function exportPlanAsMarkdown(plan: NextYearPlan, datasetLabel: string, nextYear: number): string {
   const lines: string[] = [
@@ -46,16 +47,18 @@ export function exportPlanAsJson(plan: NextYearPlan): string {
 }
 
 export function exportStoryAsMarkdown(story: ShareableStory, chunks: EvidenceChunk[]): string {
-  const publicCount = chunks.filter((c) => !c.isPrivate).length;
-  const privateCount = chunks.filter((c) => c.isPrivate).length;
+  const safeStory = sanitizeShareableStory(story, chunks);
+  const { publicChunks, privateChunks } = partitionPrivacyChunks(chunks);
+  const publicCount = publicChunks.length;
+  const privateCount = privateChunks.length;
 
   const lines: string[] = [
-    `# ${story.title}`,
-    `_${story.subtitle}_`,
+    `# ${safeStory.title}`,
+    `_${safeStory.subtitle}_`,
     ``,
     `> Privacy Audit: Built strictly from ${publicCount} public artifact(s). ${privateCount} private artifact(s) were excluded before generation and rendering.`,
     ``,
-    ...story.slides.flatMap((slide, index) => [
+    ...safeStory.slides.flatMap((slide, index) => [
       `## ${String(index + 1).padStart(2, '0')}. ${slide.headline}`,
       `**${slide.kicker}**${slide.keyStat ? ` · ${slide.keyStat}` : ''}`,
       ``,
@@ -81,10 +84,12 @@ function escapeHtml(input: string): string {
 }
 
 export function exportStoryAsHtml(story: ShareableStory, chunks: EvidenceChunk[]): string {
-  const publicCount = chunks.filter((c) => !c.isPrivate).length;
-  const privateCount = chunks.filter((c) => c.isPrivate).length;
+  const safeStory = sanitizeShareableStory(story, chunks);
+  const { publicChunks, privateChunks } = partitionPrivacyChunks(chunks);
+  const publicCount = publicChunks.length;
+  const privateCount = privateChunks.length;
 
-  const slidesHtml = story.slides
+  const slidesHtml = safeStory.slides
     .map(
       (slide, index) => `
       <article class="slide">
@@ -101,7 +106,7 @@ export function exportStoryAsHtml(story: ShareableStory, chunks: EvidenceChunk[]
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(story.title)}</title>
+  <title>${escapeHtml(safeStory.title)}</title>
   <style>
     body { font-family: Georgia, serif; background: #FAF9F7; color: #141413; margin: 0; padding: 48px 20px; line-height: 1.65; }
     .container { max-width: 780px; margin: 0 auto; }
@@ -119,8 +124,8 @@ export function exportStoryAsHtml(story: ShareableStory, chunks: EvidenceChunk[]
 <body>
   <main class="container">
     <header>
-      <h1>${escapeHtml(story.title)}</h1>
-      <p class="subtitle">${escapeHtml(story.subtitle)}</p>
+      <h1>${escapeHtml(safeStory.title)}</h1>
+      <p class="subtitle">${escapeHtml(safeStory.subtitle)}</p>
       <div class="audit">Privacy-Audited Export · ${publicCount} public artifacts included · ${privateCount} private artifacts redacted</div>
     </header>
     ${slidesHtml}

@@ -7,6 +7,7 @@ import type {
   YearAnalysis,
 } from '../types/review.ts';
 import { partitionPrivacyChunks } from '../lib/evidenceValidation.ts';
+import { filterPublicAdjustmentsForStory } from '../lib/privacyAudit.ts';
 import {
   verifyNextYearPlanGrounding,
   verifyShareableStoryGrounding,
@@ -890,10 +891,10 @@ Return JSON with 4 quarterlyThemes (Q1-Q4), 3-4 concreteBets, 3 stopDoing items,
       redactedCount = 0,
     } = request;
 
-    // Defense-in-depth: strictly exclude any private chunk before prompt assembly
-    const { publicChunks: strictlyPublic } = partitionPrivacyChunks(
-      Array.isArray(publicChunks) ? publicChunks : []
-    );
+    // Defense-in-depth: strictly exclude any private chunk & private-referencing adjustments before prompt assembly
+    const rawList = Array.isArray(publicChunks) ? publicChunks : [];
+    const { publicChunks: strictlyPublic } = partitionPrivacyChunks(rawList);
+    const safeAdjustments = filterPublicAdjustmentsForStory(adjustments, rawList);
 
     if (strictlyPublic.length === 0) {
       throw new GeminiServiceError(
@@ -914,7 +915,7 @@ PUBLIC EVIDENCE CHUNKS ONLY (${strictlyPublic.length} items):
 ${formatEvidenceContext(strictlyPublic)}
 
 USER ADJUSTMENTS TO HONOR:
-${formatAdjustmentsContext(adjustments)}
+${formatAdjustmentsContext(safeAdjustments)}
 
 Return JSON with title, subtitle, audienceNote, and 4-5 slides (each with id, kicker, headline, body, keyStat, evidence_ids).`;
 
@@ -935,7 +936,8 @@ Return JSON with title, subtitle, audienceNote, and 4-5 slides (each with id, ki
       redactedChunkIds: [],
     };
 
-    return verifyShareableStoryGrounding(assembled, strictlyPublic).story;
+    // Pass full rawList so any private chunks accidentally submitted by a caller are scrubbed too
+    return verifyShareableStoryGrounding(assembled, rawList).story;
   }
 
   async *streamAnalystChat(request: StreamChatRequest): AsyncGenerator<ChatStreamEvent> {

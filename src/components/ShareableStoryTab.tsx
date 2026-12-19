@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -13,7 +13,8 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import type { EvidenceChunk, ShareableStory } from '../types/review';
-import { partitionPrivacyChunks } from '../lib/evidenceValidation';
+import { partitionPrivacyChunks, sanitizeShareableStory } from '../lib/evidenceValidation';
+import { auditStoryPrivacy } from '../lib/privacyAudit';
 import {
   exportStoryAsHtml,
   exportStoryAsMarkdown,
@@ -27,6 +28,7 @@ import {
   PrivateBadge,
   StatusBadge,
 } from './EditorialBadges';
+import { PrivacyVerificationDrawer } from './PrivacyVerificationDrawer';
 
 interface ShareableStoryTabProps {
   reviewYear: number;
@@ -55,22 +57,47 @@ export function ShareableStoryTab({
 }: ShareableStoryTabProps) {
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [showRedacted, setShowRedacted] = useState(false);
+  const [verificationDrawerOpen, setVerificationDrawerOpen] = useState(false);
   const [copiedMode, setCopiedMode] = useState<'md' | 'html' | null>(null);
 
   const { publicChunks, privateChunks } = partitionPrivacyChunks(chunks);
 
+  // Defense-in-depth: strictly sanitize story right before rendering cards and exporting
+  const safeStory = useMemo(
+    () => (story ? sanitizeShareableStory(story, chunks) : null),
+    [story, chunks]
+  );
+
+  const exportedMarkdown = useMemo(
+    () => (safeStory ? exportStoryAsMarkdown(safeStory, chunks) : ''),
+    [safeStory, chunks]
+  );
+
+  const exportedHtml = useMemo(
+    () => (safeStory ? exportStoryAsHtml(safeStory, chunks) : ''),
+    [safeStory, chunks]
+  );
+
+  const privacyAuditReport = useMemo(
+    () =>
+      auditStoryPrivacy({
+        story: safeStory,
+        chunks,
+        markdownOutput: exportedMarkdown,
+        htmlOutput: exportedHtml,
+      }),
+    [safeStory, chunks, exportedMarkdown, exportedHtml]
+  );
+
   const safeSlideIndex =
-    story && story.slides.length > 0
-      ? Math.min(activeSlideIdx, story.slides.length - 1)
+    safeStory && safeStory.slides.length > 0
+      ? Math.min(activeSlideIdx, safeStory.slides.length - 1)
       : 0;
-  const activeSlide = story?.slides[safeSlideIndex] ?? null;
+  const activeSlide = safeStory?.slides[safeSlideIndex] ?? null;
 
   const handleCopy = async (mode: 'md' | 'html') => {
-    if (!story) return;
-    const text =
-      mode === 'md'
-        ? exportStoryAsMarkdown(story, chunks)
-        : exportStoryAsHtml(story, chunks);
+    if (!safeStory) return;
+    const text = mode === 'md' ? exportedMarkdown : exportedHtml;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedMode(mode);
@@ -135,52 +162,69 @@ export function ShareableStoryTab({
       >
         <div className="p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="flex items-start gap-3">
-            <ShieldCheck className="w-5 h-5 text-[#14532D] mt-0.5 shrink-0" aria-hidden="true" />
+            <ShieldCheck
+              className={`w-5 h-5 mt-0.5 shrink-0 ${
+                privacyAuditReport.passed ? 'text-[#14532D]' : 'text-[#991B1B]'
+              }`}
+              aria-hidden="true"
+            />
             <div>
               <h2 className="text-sm font-semibold text-stone-950">
-                Privacy Audit Verified — Zero Private Artifacts Sent or Rendered
+                {privacyAuditReport.passed
+                  ? 'Privacy Audit Verified — Zero Private Excerpts or Titles in Output'
+                  : `Privacy Audit Warning — ${privacyAuditReport.leaks.length} Potential Leak(s) Detected`}
               </h2>
               <p className="mt-1 text-xs text-stone-600">
-                Only public artifacts enter the shareable story context. Toggle inspection below to confirm every excluded private item.
+                Private records are excluded before Gemini prompt construction, before rendering cards, and before Markdown/HTML export.
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-6 shrink-0">
+          <div className="flex flex-wrap items-center gap-4 shrink-0">
             <dl className="flex items-center gap-6 text-xs">
               <div>
                 <dt className="text-stone-500">Total</dt>
                 <dd className="font-mono text-lg font-semibold tabular-nums text-stone-950">
-                  {chunks.length}
+                  {privacyAuditReport.totalCount}
                 </dd>
               </div>
               <div>
-                <dt className="text-stone-500">Included Public</dt>
+                <dt className="text-stone-500">Included</dt>
                 <dd className="font-mono text-lg font-semibold tabular-nums text-[#14532D]">
-                  {publicChunks.length}
+                  {privacyAuditReport.includedCount}
                 </dd>
               </div>
               <div>
-                <dt className="text-stone-500">Private / Redacted</dt>
+                <dt className="text-stone-500">Redacted</dt>
                 <dd className="font-mono text-lg font-semibold tabular-nums text-[#991B1B]">
-                  {privateChunks.length}
+                  {privacyAuditReport.redactedCount}
                 </dd>
               </div>
             </dl>
 
-            <button
-              type="button"
-              aria-expanded={showRedacted}
-              onClick={() => setShowRedacted((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-stone-800 bg-[#FAF9F7] border border-stone-300 rounded-md hover:bg-stone-100 transition-colors whitespace-nowrap"
-            >
-              Inspect Redacted ({privateChunks.length})
-              {showRedacted ? (
-                <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setVerificationDrawerOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#14532D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] transition-colors whitespace-nowrap"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                Verification Drawer
+              </button>
+              <button
+                type="button"
+                aria-expanded={showRedacted}
+                onClick={() => setShowRedacted((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-stone-800 bg-[#FAF9F7] border border-stone-300 rounded-md hover:bg-stone-100 transition-colors whitespace-nowrap"
+              >
+                Redacted ({privateChunks.length})
+                {showRedacted ? (
+                  <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -226,12 +270,12 @@ export function ShareableStoryTab({
       </section>
 
       {/* Story Deck Preview & Export Controls */}
-      {story && activeSlide ? (
+      {safeStory && activeSlide ? (
         <section className="space-y-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
-              <h2 className="font-serif text-xl font-semibold text-stone-950">{story.title}</h2>
-              <p className="text-xs text-stone-600 mt-0.5">{story.audienceNote}</p>
+              <h2 className="font-serif text-xl font-semibold text-stone-950">{safeStory.title}</h2>
+              <p className="text-xs text-stone-600 mt-0.5">{safeStory.audienceNote}</p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -264,7 +308,7 @@ export function ShareableStoryTab({
                 onClick={() =>
                   triggerFileDownload(
                     `year-in-review-${reviewYear}.md`,
-                    exportStoryAsMarkdown(story, chunks),
+                    exportedMarkdown,
                     'text/markdown;charset=utf-8'
                   )
                 }
@@ -278,7 +322,7 @@ export function ShareableStoryTab({
                 onClick={() =>
                   triggerFileDownload(
                     `year-in-review-${reviewYear}.html`,
-                    exportStoryAsHtml(story, chunks),
+                    exportedHtml,
                     'text/html;charset=utf-8'
                   )
                 }
@@ -298,7 +342,7 @@ export function ShareableStoryTab({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500 pb-4 border-b border-stone-200">
                   <span className="font-mono">
                     Slide {String(safeSlideIndex + 1).padStart(2, '0')} /{' '}
-                    {String(story.slides.length).padStart(2, '0')} · {activeSlide.kicker}
+                    {String(safeStory.slides.length).padStart(2, '0')} · {activeSlide.kicker}
                   </span>
                   <div className="flex items-center gap-2.5">
                     {activeSlide.keyStat && (
@@ -369,9 +413,9 @@ export function ShareableStoryTab({
                   </button>
                   <button
                     type="button"
-                    disabled={safeSlideIndex >= story.slides.length - 1}
+                    disabled={safeSlideIndex >= safeStory.slides.length - 1}
                     onClick={() =>
-                      setActiveSlideIdx((i) => Math.min(story.slides.length - 1, i + 1))
+                      setActiveSlideIdx((i) => Math.min(safeStory.slides.length - 1, i + 1))
                     }
                     aria-label="Next slide"
                     className="p-2 text-stone-700 bg-[#FAF9F7] border border-stone-300 rounded hover:bg-stone-100 disabled:opacity-40"
@@ -385,9 +429,9 @@ export function ShareableStoryTab({
             {/* Slide Outline Switcher */}
             <aside className="lg:col-span-4 bg-white border border-stone-200 rounded-md p-4 space-y-2">
               <p className="px-2 py-1 text-xs font-medium text-stone-500">
-                Deck Outline ({story.slides.length} Slides)
+                Deck Outline ({safeStory.slides.length} Slides)
               </p>
-              {story.slides.map((slide, idx) => {
+              {safeStory.slides.map((slide, idx) => {
                 const isActive = idx === safeSlideIndex;
                 return (
                   <button
@@ -419,6 +463,12 @@ export function ShareableStoryTab({
           </p>
         </div>
       )}
+
+      <PrivacyVerificationDrawer
+        open={verificationDrawerOpen}
+        report={privacyAuditReport}
+        onClose={() => setVerificationDrawerOpen(false)}
+      />
     </div>
   );
 }

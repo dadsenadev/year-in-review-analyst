@@ -7,6 +7,7 @@ import type {
   ThinEvidenceDisclosure,
   YearAnalysis,
 } from '../types/review';
+import { sanitizeStoryForPrivacy } from './privacyAudit.ts';
 
 export const MONTHS = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -313,38 +314,14 @@ export function applyDateRangePrivacy(
 }
 
 /**
- * Audits a ShareableStory to guarantee zero private EvidenceChunk IDs appear in slides.
+ * Audits a ShareableStory to guarantee zero private EvidenceChunk IDs, titles,
+ * or excerpts appear in slides or top-level story metadata.
  */
 export function sanitizeShareableStory(
   story: ShareableStory,
   chunks: EvidenceChunk[]
 ): ShareableStory {
-  const { publicChunks, privateChunks } = partitionPrivacyChunks(chunks);
-  const publicIdSet = new Set(publicChunks.map((c) => c.id));
-  const privateIdSet = new Set(privateChunks.map((c) => c.id));
-
-  const slides = (story.slides ?? []).map((slide) => {
-    const safeIds = (slide.evidence_ids ?? []).filter(
-      (id) => publicIdSet.has(id) && !privateIdSet.has(id)
-    );
-    // Strip any accidental literal private ID mentions in copy
-    let safeBody = typeof slide.body === 'string' ? slide.body : String(slide.body ?? '');
-    for (const privId of privateIdSet) {
-      safeBody = safeBody.replaceAll(`[${privId}]`, '[redacted]').replaceAll(privId, '[redacted]');
-    }
-    return {
-      ...slide,
-      body: safeBody,
-      evidence_ids: safeIds,
-    };
-  });
-
-  return {
-    ...story,
-    slides,
-    includedChunkIds: publicChunks.map((c) => c.id),
-    redactedChunkIds: privateChunks.map((c) => c.id),
-  };
+  return sanitizeStoryForPrivacy(story, chunks);
 }
 
 /**

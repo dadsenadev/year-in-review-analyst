@@ -7,6 +7,7 @@ import type {
   YearAnalysis,
 } from '../types/review';
 import { partitionPrivacyChunks } from './evidenceValidation';
+import { filterPublicAdjustmentsForStory } from './privacyAudit';
 import {
   type GroundingVerificationReport,
   verifyNextYearPlanGrounding,
@@ -202,8 +203,9 @@ export async function runShareableStoryApi(params: {
   datasetLabel: string;
   signal?: AbortSignal;
 }): Promise<{ story: ShareableStory; report: GroundingVerificationReport }> {
-  // Strictly exclude private chunks BEFORE sending anything over the wire
+  // Strictly exclude private chunks AND private-referencing adjustments BEFORE sending over the wire
   const { publicChunks, privateChunks } = partitionPrivacyChunks(params.chunks);
+  const safeAdjustments = filterPublicAdjustmentsForStory(params.adjustments, params.chunks);
   if (publicChunks.length === 0) {
     throw new Error(
       'Every artifact is marked Private. Unmark at least one entry in Sources & Privacy to generate a shareable story.'
@@ -214,7 +216,7 @@ export async function runShareableStoryApi(params: {
     '/api/gemini/story',
     {
       publicChunks,
-      adjustments: params.adjustments,
+      adjustments: safeAdjustments,
       reviewYear: params.reviewYear,
       datasetLabel: params.datasetLabel,
       redactedCount: privateChunks.length,
