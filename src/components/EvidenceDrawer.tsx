@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, FileText, Lock, Unlock, X } from 'lucide-react';
 import type { EvidenceChunk } from '../types/review';
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap';
@@ -24,11 +24,20 @@ export function EvidenceDrawer({
   onTogglePrivacy,
 }: EvidenceDrawerProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const relatedChunks = chunk
-    ? relatedIds
-        .map((id) => allChunks.find((c) => c.id === id))
-        .filter((c): c is EvidenceChunk => Boolean(c))
-    : [];
+  const chunkMap = useMemo(() => {
+    const map = new Map<string, EvidenceChunk>();
+    for (const c of allChunks) map.set(c.id, c);
+    return map;
+  }, [allChunks]);
+  const relatedChunks = useMemo(
+    () =>
+      chunk
+        ? relatedIds
+            .map((id) => chunkMap.get(id))
+            .filter((c): c is EvidenceChunk => Boolean(c))
+        : [],
+    [chunk, relatedIds, chunkMap]
+  );
   const currentIdx = chunk ? relatedChunks.findIndex((c) => c.id === chunk.id) : -1;
 
   const handleArrowStep = useCallback(

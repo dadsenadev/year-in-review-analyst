@@ -18,8 +18,107 @@ import {
 const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const MAX_CLIENT_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 450;
+const MAX_CACHE_ENTRIES = 24;
 
-// In-memory request deduplication & input-fingerprint cache to prevent duplicate LLM calls
+export interface PromptBudgetMeta {
+  totalChunks: number;
+  includedChunks: number;
+  deduplicatedChunks: number;
+  truncatedChunks: number;
+  estimatedTokens: number;
+  budgetChars: number;
+  truncated: boolean;
+}
+
+export function formatPromptBudgetNotice(meta: PromptBudgetMeta | undefined): string | null {
+  if (!meta) return null;
+  if (!meta.truncated && meta.deduplicatedChunks === 0) return null;
+  const parts: string[] = [];
+  if (meta.truncated) {
+    parts.push(
+      `Prompt budget applied: analyzed ${meta.includedChunks} of ${meta.totalChunks} artifacts (prioritized overrides, monthly coverage, and recent entries; ${meta.truncatedChunks} omitted, ~${meta.estimatedTokens.toLocaleString()} tokens).`
+    );
+  }
+  if (meta.deduplicatedChunks > 0) {
+    parts.push(`Skipped ${meta.deduplicatedChunks} duplicate entry(ies) before calling Gemini.`);
+  }
+  return parts.join(' ');
+}
+
+// Fast deterministic 64-bit string hash (two independent 32-bit lanes) for compact cache keys
+function hashString64(input: string): string {
+  let h1 = 0xdeadbeef ^ input.length;
+  let h2 = 0x41c6ce57 ^ input.length;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+interface WireEvidenceChunk {
+  id: string;
+  sourceFile: string;
+  sourceType: EvidenceChunk['sourceType'];
+  timestamp: string;
+  title: string;
+  excerpt: string;
+  isPrivate: boolean;
+}
+
+interface WireAdjustment {
+  id: string;
+  targetId: string;
+  targetTitle: string;
+  targetSection: AnalystAdjustment['targetSection'];
+  originalClaim: string;
+  userOverride: string;
+  rationale: string;
+  createdAt: string;
+}
+
+/** Strips UI-only metadata/tags/whitespace before wire transmission and hashing. */
+export function compactChunksForWire(chunks: EvidenceChunk[]): WireEvidenceChunk[] {
+  const seen = new Set<string>();
+  const out: WireEvidenceChunk[] = [];
+  for (const c of chunks) {
+    const title = c.title.replace(/\s+/g, ' ').trim();
+    const excerpt = c.excerpt.replace(/\s+/g, ' ').trim();
+    const timestamp = (c.timestamp || '2026-01-01').slice(0, 10);
+    const key = `${c.sourceType}|${timestamp}|${title.toLowerCase()}|${excerpt.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: c.id,
+      sourceFile: c.sourceFile,
+      sourceType: c.sourceType,
+      timestamp,
+      title,
+      excerpt,
+      isPrivate: Boolean(c.isPrivate),
+    });
+  }
+  return out;
+}
+
+/** Strips UI-only diffs/affectedSurfaces from adjustments before wire transmission and hashing. */
+export function compactAdjustmentsForWire(adjustments: AnalystAdjustment[]): WireAdjustment[] {
+  return adjustments.slice(0, 20).map((a) => ({
+    id: a.id,
+    targetId: a.targetId,
+    targetTitle: a.targetTitle.replace(/\s+/g, ' ').trim(),
+    targetSection: a.targetSection,
+    originalClaim: a.originalClaim.replace(/\s+/g, ' ').trim().slice(0, 240),
+    userOverride: a.userOverride.replace(/\s+/g, ' ').trim().slice(0, 320),
+    rationale: a.rationale.replace(/\s+/g, ' ').trim().slice(0, 240),
+    createdAt: a.createdAt,
+  }));
+}
+
+// In-memory request deduplication & deterministic hash-keyed cache
 const inFlightRequests = new Map<string, Promise<unknown>>();
 const completedResponseCache = new Map<string, unknown>();
 
@@ -29,7 +128,7 @@ export function clearGeminiClientCache(): void {
 }
 
 export function buildGeminiRequestFingerprint(endpoint: string, payload: unknown): string {
-  return `${endpoint}::${JSON.stringify(payload)}`;
+  return `${endpoint}:${hashString64(JSON.stringify(payload))}`;
 }
 
 async function runDeduplicatedRequest<T>(
@@ -40,22 +139,26 @@ async function runDeduplicatedRequest<T>(
   if (!force && completedResponseCache.has(fingerprint)) {
     return completedResponseCache.get(fingerprint) as T;
   }
-  const active = inFlightRequests.get(fingerprint);
-  if (active) {
-    return active as Promise<T>;
+  if (!force) {
+    const active = inFlightRequests.get(fingerprint);
+    if (active) {
+      return active as Promise<T>;
+    }
   }
 
   const promise = executor()
     .then((res) => {
       completedResponseCache.set(fingerprint, res);
-      if (completedResponseCache.size > 24) {
+      if (completedResponseCache.size > MAX_CACHE_ENTRIES) {
         const oldestKey = completedResponseCache.keys().next().value;
         if (oldestKey) completedResponseCache.delete(oldestKey);
       }
       return res;
     })
     .finally(() => {
-      inFlightRequests.delete(fingerprint);
+      if (inFlightRequests.get(fingerprint) === promise) {
+        inFlightRequests.delete(fingerprint);
+      }
     });
 
   inFlightRequests.set(fingerprint, promise);
@@ -120,12 +223,23 @@ async function parseJsonHttpResponse<T>(res: Response, label: string): Promise<T
   }
 }
 
+function parsePromptMetaHeader(res: Response): PromptBudgetMeta | undefined {
+  const raw = res.headers?.get?.('x-prompt-meta');
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as PromptBudgetMeta;
+    return typeof parsed?.includedChunks === 'number' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function postJsonWithRetry<T>(
   url: string,
   body: unknown,
   label: string,
   signal?: AbortSignal
-): Promise<T> {
+): Promise<{ data: T; promptMeta?: PromptBudgetMeta }> {
   let lastError: Error | null = null;
 
   for (let attempt = 1; attempt <= MAX_CLIENT_ATTEMPTS; attempt++) {
@@ -148,7 +262,8 @@ async function postJsonWithRetry<T>(
         throw err;
       }
 
-      return await parseJsonHttpResponse<T>(res, label);
+      const data = await parseJsonHttpResponse<T>(res, label);
+      return { data, promptMeta: parsePromptMetaHeader(res) };
     } catch (err) {
       if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
         throw err;
@@ -209,20 +324,21 @@ export async function runYearAnalysisApi(params: {
   analysis: YearAnalysis;
   downgradedCount: number;
   report: GroundingVerificationReport;
+  promptMeta?: PromptBudgetMeta;
 }> {
   if (!Array.isArray(params.chunks) || params.chunks.length === 0) {
     throw new Error('Upload or load at least one evidence artifact before running analysis.');
   }
   const body = {
-    chunks: params.chunks,
-    adjustments: params.adjustments,
+    chunks: compactChunksForWire(params.chunks),
+    adjustments: compactAdjustmentsForWire(params.adjustments),
     reviewYear: params.reviewYear,
     datasetLabel: params.datasetLabel,
   };
   const fp = buildGeminiRequestFingerprint('/api/gemini/analyze', body);
 
   return runDeduplicatedRequest(fp, params.force, async () => {
-    const raw = await postJsonWithRetry<YearAnalysis>(
+    const { data: raw, promptMeta } = await postJsonWithRetry<YearAnalysis>(
       '/api/gemini/analyze',
       body,
       'Year Overview Analysis',
@@ -233,6 +349,7 @@ export async function runYearAnalysisApi(params: {
       analysis: verified.analysis,
       downgradedCount: verified.report.downgradedClaimCount,
       report: verified.report,
+      promptMeta,
     };
   });
 }
@@ -246,15 +363,25 @@ export async function runNextYearPlanApi(params: {
   datasetLabel: string;
   signal?: AbortSignal;
   force?: boolean;
-}): Promise<{ plan: NextYearPlan; report: GroundingVerificationReport }> {
+}): Promise<{
+  plan: NextYearPlan;
+  report: GroundingVerificationReport;
+  promptMeta?: PromptBudgetMeta;
+}> {
   if (!Array.isArray(params.chunks) || params.chunks.length === 0) {
     throw new Error('No evidence artifacts available to build a Next-Year Plan.');
   }
   const safeCapacity = Math.max(1, Math.min(100, Math.round(params.capacityLevel || 65)));
   const body = {
-    chunks: params.chunks,
-    analysis: params.analysis,
-    adjustments: params.adjustments,
+    chunks: compactChunksForWire(params.chunks),
+    analysis: params.analysis
+      ? {
+          executiveSynthesis: {
+            headline: params.analysis.executiveSynthesis.headline,
+          },
+        }
+      : null,
+    adjustments: compactAdjustmentsForWire(params.adjustments),
     capacityLevel: safeCapacity,
     reviewYear: params.reviewYear,
     datasetLabel: params.datasetLabel,
@@ -262,13 +389,14 @@ export async function runNextYearPlanApi(params: {
   const fp = buildGeminiRequestFingerprint('/api/gemini/plan', body);
 
   return runDeduplicatedRequest(fp, params.force, async () => {
-    const raw = await postJsonWithRetry<NextYearPlan>(
+    const { data: raw, promptMeta } = await postJsonWithRetry<NextYearPlan>(
       '/api/gemini/plan',
       body,
       'Next-Year Plan',
       params.signal
     );
-    return verifyNextYearPlanGrounding(raw, params.chunks);
+    const verified = verifyNextYearPlanGrounding(raw, params.chunks);
+    return { ...verified, promptMeta };
   });
 }
 
@@ -279,7 +407,11 @@ export async function runShareableStoryApi(params: {
   datasetLabel: string;
   signal?: AbortSignal;
   force?: boolean;
-}): Promise<{ story: ShareableStory; report: GroundingVerificationReport }> {
+}): Promise<{
+  story: ShareableStory;
+  report: GroundingVerificationReport;
+  promptMeta?: PromptBudgetMeta;
+}> {
   // Strictly exclude private chunks AND private-referencing adjustments BEFORE sending over the wire
   const { publicChunks, privateChunks } = partitionPrivacyChunks(params.chunks);
   const safeAdjustments = filterPublicAdjustmentsForStory(params.adjustments, params.chunks);
@@ -290,8 +422,8 @@ export async function runShareableStoryApi(params: {
   }
 
   const body = {
-    publicChunks,
-    adjustments: safeAdjustments,
+    publicChunks: compactChunksForWire(publicChunks),
+    adjustments: compactAdjustmentsForWire(safeAdjustments),
     reviewYear: params.reviewYear,
     datasetLabel: params.datasetLabel,
     redactedCount: privateChunks.length,
@@ -299,13 +431,14 @@ export async function runShareableStoryApi(params: {
   const fp = buildGeminiRequestFingerprint('/api/gemini/story', body);
 
   return runDeduplicatedRequest(fp, params.force, async () => {
-    const raw = await postJsonWithRetry<ShareableStory>(
+    const { data: raw, promptMeta } = await postJsonWithRetry<ShareableStory>(
       '/api/gemini/story',
       body,
       'Shareable Story',
       params.signal
     );
-    return verifyShareableStoryGrounding(raw, params.chunks);
+    const verified = verifyShareableStoryGrounding(raw, params.chunks);
+    return { ...verified, promptMeta };
   });
 }
 
@@ -331,9 +464,12 @@ export async function streamAnalystChatApi(params: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       question: trimmedQuestion.slice(0, 4000),
-      history: params.history.slice(-30).map((m) => ({ role: m.role, content: m.content })),
-      chunks: params.chunks,
-      adjustments: params.adjustments,
+      history: params.history.slice(-6).map((m) => ({
+        role: m.role,
+        content: m.content.slice(0, 1200),
+      })),
+      chunks: compactChunksForWire(params.chunks),
+      adjustments: compactAdjustmentsForWire(params.adjustments),
       reviewYear: params.reviewYear,
     }),
     signal: params.signal,

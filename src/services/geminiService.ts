@@ -16,6 +16,18 @@ import {
 
 export const DEFAULT_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
+export const DEFAULT_PROMPT_CHAR_BUDGET = Number(process.env.GEMINI_PROMPT_CHAR_BUDGET || 48_000);
+export const MAX_ADJUSTMENTS_IN_PROMPT = 20;
+
+export interface PromptBudgetMeta {
+  totalChunks: number;
+  includedChunks: number;
+  deduplicatedChunks: number;
+  truncatedChunks: number;
+  estimatedTokens: number;
+  budgetChars: number;
+  truncated: boolean;
+}
 
 export interface JsonSchemaObject {
   type: 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean';
@@ -273,6 +285,19 @@ export interface AnalyzeYearResult {
   analysis: YearAnalysis;
   downgradedCount: number;
   modelUsed: string;
+  promptMeta?: PromptBudgetMeta;
+}
+
+export interface GeneratePlanResult {
+  plan: NextYearPlan;
+  modelUsed: string;
+  promptMeta?: PromptBudgetMeta;
+}
+
+export interface GenerateStoryResult {
+  story: ShareableStory;
+  modelUsed: string;
+  promptMeta?: PromptBudgetMeta;
 }
 
 export interface GeneratePlanRequest {
@@ -361,23 +386,146 @@ export class GeminiServiceError extends Error {
   }
 }
 
+function normalizeWhitespace(value: string | undefined): string {
+  return (value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function buildCompactChunkLine(c: EvidenceChunk): string {
+  const date = (c.timestamp || '2026-01-01').slice(0, 10);
+  const title = normalizeWhitespace(c.title).slice(0, 140);
+  const excerpt = normalizeWhitespace(c.excerpt).slice(0, 520);
+  const priv = c.isPrivate ? '|P' : '';
+  return `[${c.id}|${date}|${c.sourceType}|${c.sourceFile}${priv}] ${title}: ${excerpt}`;
+}
+
+function chunkDedupKey(c: EvidenceChunk): string {
+  return `${c.sourceType}|${(c.timestamp || '').slice(0, 10)}|${normalizeWhitespace(c.title).toLowerCase()}|${normalizeWhitespace(c.excerpt).toLowerCase()}`;
+}
+
+const HIGH_SIGNAL_SOURCE_TYPES = new Set(['retrospective', 'expense', 'journal', 'commit']);
+
+/**
+ * Deduplicates, compacts, and prioritizes EvidenceChunks within a strict character/token budget.
+ * Prioritizes:
+ * 1. Chunks explicitly referenced by active AnalystAdjustments
+ * 2. One representative entry per represented month (prevents dropping early months on long logs)
+ * 3. Most recent and high-signal artifacts first
+ */
+export function compactEvidenceContext(
+  chunks: EvidenceChunk[],
+  adjustments: AnalystAdjustment[] = [],
+  budgetChars: number = DEFAULT_PROMPT_CHAR_BUDGET
+): { formatted: string; meta: PromptBudgetMeta } {
+  const totalChunks = chunks.length;
+  const seen = new Set<string>();
+  const unique: EvidenceChunk[] = [];
+  let deduplicatedChunks = 0;
+
+  for (const c of chunks) {
+    const key = chunkDedupKey(c);
+    if (seen.has(key)) {
+      deduplicatedChunks++;
+      continue;
+    }
+    seen.add(key);
+    unique.push(c);
+  }
+
+  // Collect IDs referenced by user adjustments for priority boost
+  const priorityIds = new Set<string>();
+  for (const a of adjustments) {
+    if (a.targetId) priorityIds.add(a.targetId);
+    const idMatches = `${a.originalClaim} ${a.userOverride} ${a.rationale}`.match(/\bev-[a-z0-9-]+\b/gi) ?? [];
+    for (const m of idMatches) priorityIds.add(m);
+  }
+
+  // Sort by priority: adjustment-referenced > recency > high-signal sourceType
+  const scored = unique
+    .map((chunk) => {
+      const dateStr = (chunk.timestamp || '2026-01-01').slice(0, 10);
+      const monthKey = dateStr.slice(0, 7);
+      const isAdjRef = priorityIds.has(chunk.id);
+      const isHighSignal = HIGH_SIGNAL_SOURCE_TYPES.has(chunk.sourceType);
+      return { chunk, dateStr, monthKey, isAdjRef, isHighSignal, line: buildCompactChunkLine(chunk) };
+    })
+    .sort((a, b) => {
+      if (a.isAdjRef !== b.isAdjRef) return a.isAdjRef ? -1 : 1;
+      if (a.dateStr !== b.dateStr) return b.dateStr.localeCompare(a.dateStr);
+      if (a.isHighSignal !== b.isHighSignal) return a.isHighSignal ? -1 : 1;
+      return a.chunk.id.localeCompare(b.chunk.id);
+    });
+
+  // Pass 1: preserve adjustment-referenced entries and at least one entry per month
+  const selectedIds = new Set<string>();
+  const coveredMonths = new Set<string>();
+  const selectedLines: Array<{ id: string; dateStr: string; line: string }> = [];
+  let usedChars = 0;
+
+  const trySelect = (entry: (typeof scored)[number]): boolean => {
+    const cost = entry.line.length + (selectedLines.length > 0 ? 1 : 0);
+    if (usedChars + cost > budgetChars && selectedLines.length > 0) return false;
+    selectedIds.add(entry.chunk.id);
+    selectedLines.push({ id: entry.chunk.id, dateStr: entry.dateStr, line: entry.line });
+    usedChars += cost;
+    coveredMonths.add(entry.monthKey);
+    return true;
+  };
+
+  for (const entry of scored) {
+    if (entry.isAdjRef) {
+      trySelect(entry);
+    }
+  }
+  for (const entry of scored) {
+    if (!selectedIds.has(entry.chunk.id) && !coveredMonths.has(entry.monthKey)) {
+      trySelect(entry);
+    }
+  }
+  // Pass 2: fill remaining budget with highest-priority remaining entries
+  for (const entry of scored) {
+    if (!selectedIds.has(entry.chunk.id)) {
+      if (!trySelect(entry)) break;
+    }
+  }
+
+  // Chronological order helps LLM reason accurately over monthly trajectories
+  selectedLines.sort((a, b) =>
+    a.dateStr !== b.dateStr ? a.dateStr.localeCompare(b.dateStr) : a.id.localeCompare(b.id)
+  );
+
+  const formatted = selectedLines.map((s) => s.line).join('\n');
+  const includedChunks = selectedLines.length;
+  const truncatedChunks = Math.max(0, unique.length - includedChunks);
+
+  return {
+    formatted,
+    meta: {
+      totalChunks,
+      includedChunks,
+      deduplicatedChunks,
+      truncatedChunks,
+      estimatedTokens: Math.ceil(formatted.length / 4),
+      budgetChars,
+      truncated: truncatedChunks > 0,
+    },
+  };
+}
+
 export function formatEvidenceContext(chunks: EvidenceChunk[]): string {
-  return chunks
-    .map(
-      (c) =>
-        `[${c.id}] (${c.timestamp} | ${c.sourceType} | ${c.sourceFile}${c.isPrivate ? ' | PRIVATE' : ''}) ${c.title}: ${c.excerpt}`
-    )
-    .join('\n');
+  return chunks.map(buildCompactChunkLine).join('\n');
 }
 
 export function formatAdjustmentsContext(adjustments: AnalystAdjustment[]): string {
   if (!adjustments || adjustments.length === 0) return 'None.';
-  return adjustments
-    .map(
-      (a, idx) =>
-        `${idx + 1}. Target "${a.targetTitle}" (${a.targetSection}): Original claim was "${a.originalClaim}". User override: "${a.userOverride}". User rationale: "${a.rationale}".`
-    )
-    .join('\n');
+  const recent = adjustments.slice(0, MAX_ADJUSTMENTS_IN_PROMPT);
+  const lines = recent.map(
+    (a, idx) =>
+      `${idx + 1}. [${a.targetSection}] "${normalizeWhitespace(a.targetTitle).slice(0, 100)}": prev="${normalizeWhitespace(a.originalClaim).slice(0, 160)}" -> override="${normalizeWhitespace(a.userOverride).slice(0, 220)}" (why: ${normalizeWhitespace(a.rationale).slice(0, 160)})`
+  );
+  if (adjustments.length > recent.length) {
+    lines.push(`(${adjustments.length - recent.length} older override(s) omitted for brevity.)`);
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -824,10 +972,15 @@ CRITICAL CITATION RULES:
 3. Respect every User AnalystAdjustment override: re-weight or reframe affected insights accordingly, set status="adjusted", and explain what changed in adjustmentNote.
 4. Keep prose crisp, analytical, and concrete with real numbers from the logs.`;
 
+    const { formatted: evidenceText, meta: promptMeta } = compactEvidenceContext(
+      chunks,
+      adjustments
+    );
+
     const prompt = `Analyze the ${reviewYear} review dataset "${datasetLabel}".
 
-UPLOADED EVIDENCE CHUNKS (${chunks.length} total):
-${formatEvidenceContext(chunks)}
+UPLOADED EVIDENCE CHUNKS (${promptMeta.includedChunks}/${promptMeta.totalChunks} included${promptMeta.truncated ? ', prioritized by adjustments/months/recency' : ''}; format [id|date|type|file|P=private]):
+${evidenceText}
 
 USER ANALYST ADJUSTMENTS / OVERRIDES:
 ${formatAdjustmentsContext(adjustments)}
@@ -854,10 +1007,15 @@ Return structured JSON matching the exact schema with 12 monthlyTimeline entries
       analysis: validated.analysis,
       downgradedCount: validated.report.downgradedClaimCount,
       modelUsed,
+      promptMeta,
     };
   }
 
   async generateNextYearPlan(request: GeneratePlanRequest): Promise<NextYearPlan> {
+    return (await this.generateNextYearPlanWithMeta(request)).plan;
+  }
+
+  async generateNextYearPlanWithMeta(request: GeneratePlanRequest): Promise<GeneratePlanResult> {
     const {
       chunks,
       analysis,
@@ -890,20 +1048,25 @@ RULES:
 3. Honor all User AnalystAdjustments; if an item reflects a user override, set status="adjusted".
 4. Avoid generic advice—ground every commitment in specific events, costs, or bottlenecks observed in the evidence.`;
 
+    const { formatted: evidenceText, meta: promptMeta } = compactEvidenceContext(
+      chunks,
+      adjustments
+    );
+
     const prompt = `Build a ${nextYear} plan for "${datasetLabel}" at capacity ${capacityLevel}/100.
 
-EVIDENCE CHUNKS:
-${formatEvidenceContext(chunks)}
+EVIDENCE CHUNKS (${promptMeta.includedChunks}/${promptMeta.totalChunks} included; format [id|date|type|file|P=private]):
+${evidenceText}
 
 CURRENT SYNTHESIS HEADLINE:
-${analysis?.executiveSynthesis?.headline ?? 'Not yet analyzed'}
+${normalizeWhitespace(analysis?.executiveSynthesis?.headline) || 'Not yet analyzed'}
 
 USER ANALYST ADJUSTMENTS:
 ${formatAdjustmentsContext(adjustments)}
 
 Return JSON with 4 quarterlyThemes (Q1-Q4), 3-4 concreteBets, 3 stopDoing items, 2-3 riskMitigations, and 2-3 assumptions.`;
 
-    const { data } = await this.runStructuredJsonCall<RawNextYearPlanPayload>({
+    const { data, modelUsed } = await this.runStructuredJsonCall<RawNextYearPlanPayload>({
       label: 'Next-Year Plan',
       systemInstruction,
       prompt,
@@ -919,10 +1082,18 @@ Return JSON with 4 quarterlyThemes (Q1-Q4), 3-4 concreteBets, 3 stopDoing items,
       isAiGenerated: true,
     };
 
-    return verifyNextYearPlanGrounding(assembled, chunks).plan;
+    return {
+      plan: verifyNextYearPlanGrounding(assembled, chunks).plan,
+      modelUsed,
+      promptMeta,
+    };
   }
 
   async generateShareableStory(request: GenerateStoryRequest): Promise<ShareableStory> {
+    return (await this.generateShareableStoryWithMeta(request)).story;
+  }
+
+  async generateShareableStoryWithMeta(request: GenerateStoryRequest): Promise<GenerateStoryResult> {
     const {
       publicChunks,
       adjustments = [],
@@ -949,17 +1120,22 @@ STRICT PRIVACY RULES:
 2. Cite only exact public EvidenceChunk IDs from the provided list in each slide's evidence_ids array.
 3. Keep tone authentic, grounded in real numbers and turning points—never generic hype or corporate clichés.`;
 
+    const { formatted: evidenceText, meta: promptMeta } = compactEvidenceContext(
+      strictlyPublic,
+      safeAdjustments
+    );
+
     const prompt = `Write a shareable ${reviewYear} Year-in-Review slide deck for "${datasetLabel}". (${redactedCount} private artifacts were excluded before this request.)
 
-PUBLIC EVIDENCE CHUNKS ONLY (${strictlyPublic.length} items):
-${formatEvidenceContext(strictlyPublic)}
+PUBLIC EVIDENCE CHUNKS ONLY (${promptMeta.includedChunks}/${promptMeta.totalChunks} included; format [id|date|type|file]):
+${evidenceText}
 
 USER ADJUSTMENTS TO HONOR:
 ${formatAdjustmentsContext(safeAdjustments)}
 
 Return JSON with title, subtitle, audienceNote, and 4-5 slides (each with id, kicker, headline, body, keyStat, evidence_ids).`;
 
-    const { data } = await this.runStructuredJsonCall<RawShareableStoryPayload>({
+    const { data, modelUsed } = await this.runStructuredJsonCall<RawShareableStoryPayload>({
       label: 'Shareable Story',
       systemInstruction,
       prompt,
@@ -977,7 +1153,11 @@ Return JSON with title, subtitle, audienceNote, and 4-5 slides (each with id, ki
     };
 
     // Pass full rawList so any private chunks accidentally submitted by a caller are scrubbed too
-    return verifyShareableStoryGrounding(assembled, rawList).story;
+    return {
+      story: verifyShareableStoryGrounding(assembled, rawList).story,
+      modelUsed,
+      promptMeta,
+    };
   }
 
   async *streamAnalystChat(request: StreamChatRequest): AsyncGenerator<ChatStreamEvent> {
@@ -999,6 +1179,10 @@ Return JSON with title, subtitle, audienceNote, and 4-5 slides (each with id, ki
     }
 
     const client = this.getClient();
+    const { formatted: evidenceText, meta: promptMeta } = compactEvidenceContext(
+      chunks,
+      adjustments
+    );
     const systemInstruction = `You are an evidence-grounded Year-in-Review Analyst answering questions about the user's ${reviewYear} records.
 RULES:
 1. Cite specific EvidenceChunk IDs inline in square brackets like [ev-03] or [ev-t12] for every factual claim.
@@ -1006,8 +1190,8 @@ RULES:
 3. Honor every User AnalystAdjustment override listed below and mention when an answer reflects an override.
 4. Be concise, honest, and structured with clear short paragraphs or bullet points.
 
-UPLOADED EVIDENCE CHUNKS:
-${formatEvidenceContext(chunks)}
+UPLOADED EVIDENCE CHUNKS (${promptMeta.includedChunks}/${promptMeta.totalChunks} included; format [id|date|type|file|P=private]):
+${evidenceText}
 
 USER ANALYST ADJUSTMENTS:
 ${formatAdjustmentsContext(adjustments)}`;

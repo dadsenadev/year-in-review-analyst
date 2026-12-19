@@ -175,6 +175,9 @@ async function startServer() {
         datasetLabel: validateDatasetLabel(body.datasetLabel),
       };
       const result = await geminiService.analyzeYear(payload);
+      if (result.promptMeta) {
+        res.setHeader('X-Prompt-Meta', JSON.stringify(result.promptMeta));
+      }
       res.json(result.analysis);
     } catch (err) {
       const formatted = normalizeGeminiError(err);
@@ -203,8 +206,11 @@ async function startServer() {
         reviewYear: validateReviewYear(body.reviewYear),
         datasetLabel: validateDatasetLabel(body.datasetLabel),
       };
-      const plan = await geminiService.generateNextYearPlan(payload);
-      res.json(plan);
+      const result = await geminiService.generateNextYearPlanWithMeta(payload);
+      if (result.promptMeta) {
+        res.setHeader('X-Prompt-Meta', JSON.stringify(result.promptMeta));
+      }
+      res.json(result.plan);
     } catch (err) {
       const formatted = normalizeGeminiError(err);
       res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
@@ -235,8 +241,11 @@ async function startServer() {
         datasetLabel: validateDatasetLabel(body.datasetLabel),
         redactedCount,
       };
-      const story = await geminiService.generateShareableStory(payload);
-      res.json(story);
+      const result = await geminiService.generateShareableStoryWithMeta(payload);
+      if (result.promptMeta) {
+        res.setHeader('X-Prompt-Meta', JSON.stringify(result.promptMeta));
+      }
+      res.json(result.story);
     } catch (err) {
       const formatted = normalizeGeminiError(err);
       res.status(formatted.status).json({ error: formatted.message, code: formatted.code });

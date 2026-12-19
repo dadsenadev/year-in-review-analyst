@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -44,6 +45,30 @@ interface YearOverviewTabProps {
   onDeleteAdjustment: (id: string) => void;
 }
 
+const CHART_MARGIN = { top: 12, right: 16, left: -12, bottom: 4 };
+const TOOLTIP_STYLE = {
+  backgroundColor: '#FFFFFF',
+  borderColor: '#D6D3D1',
+  borderRadius: '6px',
+  fontSize: '12px',
+};
+const LEGEND_STYLE = { fontSize: '12px', paddingTop: '8px' };
+const DOT_ENERGY = { r: 3.5, fill: '#14532D' };
+const DOT_FRICTION = { r: 3, fill: '#991B1B' };
+const TICK_X = { fill: '#57534E', fontSize: 12 };
+const TICK_Y_SCORE = { fill: '#57534E', fontSize: 11 };
+const TICK_Y_COUNT = { fill: '#78716C', fontSize: 11 };
+const AXIS_LINE_X = { stroke: '#D6D3D1' };
+const CHART_RADIUS: [number, number, number, number] = [3, 3, 0, 0];
+
+function formatTimelineTooltip(
+  value: unknown,
+  name: unknown
+): [string, string] {
+  if (name === 'Artifacts') return [`${value} record(s)`, 'Artifacts Logged'];
+  return [`${value}/100`, String(name)];
+}
+
 export function YearOverviewTab({
   datasetLabel,
   reviewYear,
@@ -59,6 +84,11 @@ export function YearOverviewTab({
   onChallenge,
   onDeleteAdjustment,
 }: YearOverviewTabProps) {
+  const monthlyTimelineData = useMemo(
+    () => analysis?.monthlyTimeline ?? [],
+    [analysis?.monthlyTimeline]
+  );
+
   if (!analysis) {
     return (
       <div className="space-y-6">
@@ -224,20 +254,20 @@ export function YearOverviewTab({
         <div className="mt-6 h-[300px] w-full" data-testid="monthly-timeline-chart">
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart
-              data={analysis.monthlyTimeline}
-              margin={{ top: 12, right: 16, left: -12, bottom: 4 }}
+              data={monthlyTimelineData}
+              margin={CHART_MARGIN}
             >
               <CartesianGrid strokeDasharray="3 3" stroke="#E7E5E4" vertical={false} />
               <XAxis
                 dataKey="month"
-                tick={{ fill: '#57534E', fontSize: 12 }}
-                axisLine={{ stroke: '#D6D3D1' }}
+                tick={TICK_X}
+                axisLine={AXIS_LINE_X}
                 tickLine={false}
               />
               <YAxis
                 yAxisId="score"
                 domain={[0, 100]}
-                tick={{ fill: '#57534E', fontSize: 11 }}
+                tick={TICK_Y_SCORE}
                 axisLine={false}
                 tickLine={false}
               />
@@ -245,29 +275,21 @@ export function YearOverviewTab({
                 yAxisId="count"
                 orientation="right"
                 allowDecimals={false}
-                tick={{ fill: '#78716C', fontSize: 11 }}
+                tick={TICK_Y_COUNT}
                 axisLine={false}
                 tickLine={false}
               />
               <Tooltip
-                contentStyle={{
-                  backgroundColor: '#FFFFFF',
-                  borderColor: '#D6D3D1',
-                  borderRadius: '6px',
-                  fontSize: '12px',
-                }}
-                formatter={(value, name) => {
-                  if (name === 'Artifacts') return [`${value} record(s)`, 'Artifacts Logged'];
-                  return [`${value}/100`, String(name)];
-                }}
+                contentStyle={TOOLTIP_STYLE}
+                formatter={formatTimelineTooltip}
               />
-              <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
+              <Legend wrapperStyle={LEGEND_STYLE} />
               <Bar
                 yAxisId="count"
                 dataKey="evidenceCount"
                 name="Artifacts"
                 fill="#E7E5E4"
-                radius={[3, 3, 0, 0]}
+                radius={CHART_RADIUS}
                 barSize={24}
               />
               <Line
@@ -277,7 +299,7 @@ export function YearOverviewTab({
                 name="Energy / Momentum"
                 stroke="#14532D"
                 strokeWidth={2.5}
-                dot={{ r: 3.5, fill: '#14532D' }}
+                dot={DOT_ENERGY}
               />
               <Line
                 yAxisId="score"
@@ -287,7 +309,7 @@ export function YearOverviewTab({
                 stroke="#991B1B"
                 strokeWidth={2}
                 strokeDasharray="4 4"
-                dot={{ r: 3, fill: '#991B1B' }}
+                dot={DOT_FRICTION}
               />
             </ComposedChart>
           </ResponsiveContainer>

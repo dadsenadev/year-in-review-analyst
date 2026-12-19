@@ -31,6 +31,7 @@ import {
   exportStoryAsMarkdown,
 } from '../lib/exporters';
 import {
+  compactEvidenceContext,
   createGeminiService,
   normalizeGeminiError,
   sanitizeSafeErrorMessage,
@@ -38,9 +39,17 @@ import {
 } from '../services/geminiService';
 import { DEFAULT_DATASET_ID, SAMPLE_DATASETS } from '../data/sampleDatasets';
 import {
+  buildGeminiRequestFingerprint,
   clearGeminiClientCache,
+  compactChunksForWire,
+  formatPromptBudgetNotice,
   runYearAnalysisApi,
 } from '../lib/geminiClient';
+import {
+  WORKSPACE_STORAGE_KEY,
+  compactWorkspaceForStorage,
+  saveWorkspaceToStorage,
+} from '../lib/workspaceStorage';
 import type {
   AnalystAdjustment,
   ChatMessage,
@@ -749,5 +758,258 @@ describe('7. Solo Builder Default Anchor, Chunk/LLM Deduplication & Large-Upload
       fetchSpy.mockRestore();
       clearGeminiClientCache();
     }
+  });
+});
+
+describe('8. Resource Efficiency Optimizations', () => {
+  it('compacts, deduplicates, prioritizes, and caps evidence context under a strict char budget', () => {
+    const baseChunks = [
+      {
+        id: 'ev-jan-adj',
+        sourceFile: 'journal.md',
+        sourceType: 'journal' as const,
+        timestamp: '2026-01-05',
+        title: 'Early   Anchor   Decision',
+        excerpt: 'Critical   override   target   note.\n\nKeep   in   prompt.',
+        isPrivate: false,
+      },
+      {
+        id: 'ev-feb-1',
+        sourceFile: 'commits.csv',
+        sourceType: 'commit' as const,
+        timestamp: '2026-02-10',
+        title: 'Feb Shipping Note',
+        excerpt: 'Shipped metering pipeline with zero retries.',
+        isPrivate: false,
+      },
+      {
+        id: 'ev-feb-dup',
+        sourceFile: 'commits-copy.csv',
+        sourceType: 'commit' as const,
+        timestamp: '2026-02-10',
+        title: 'Feb   Shipping Note',
+        excerpt: 'Shipped metering pipeline with zero retries.',
+        isPrivate: false,
+      },
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        id: `ev-nov-${idx}`,
+        sourceFile: 'activity.json',
+        sourceType: 'activity' as const,
+        timestamp: `2026-11-${String(idx + 1).padStart(2, '0')}`,
+        title: `Routine Activity ${idx}`,
+        excerpt: 'Standard daily telemetry snapshot '.repeat(3).trim(),
+        isPrivate: false,
+      })),
+    ];
+
+    const adjustments: AnalystAdjustment[] = [
+      {
+        id: 'adj-priority',
+        targetId: 'ev-jan-adj',
+        targetTitle: 'Early Anchor Decision',
+        targetSection: 'pattern',
+        originalClaim: 'Low priority',
+        userOverride: 'Re-weight as pivotal strategic anchor.',
+        rationale: 'Set the tone for 2026.',
+        createdAt: '2026-12-19T00:00:00Z',
+      },
+    ];
+
+    const result = compactEvidenceContext(baseChunks, adjustments, 480);
+
+    expect(result.meta.deduplicatedChunks).toBe(1);
+    expect(result.meta.truncated).toBe(true);
+    expect(result.meta.truncatedChunks).toBeGreaterThan(0);
+    // Adjustment-referenced early entry and Feb month representative are preserved despite tight budget
+    expect(result.formatted).toContain('ev-jan-adj');
+    expect(result.formatted).toContain('ev-feb-1');
+    expect(result.formatted).not.toContain('ev-feb-dup');
+    // Whitespace collapsed to single spaces inside line
+    expect(result.formatted).toContain('Early Anchor Decision');
+    expect(result.formatted).toContain('Critical override target note. Keep in prompt.');
+
+    const notice = formatPromptBudgetNotice(result.meta);
+    expect(notice).toMatch(/Prompt budget applied/i);
+    expect(notice).toMatch(/Skipped 1 duplicate/i);
+  });
+
+  it('produces compact invariant fingerprints, strips UI-only wire fields, and parses X-Prompt-Meta', async () => {
+    clearGeminiClientCache();
+    const solo = SAMPLE_DATASETS['solo-builder'];
+    const modifiedUiChunks = solo.chunks.map((c) => ({
+      ...c,
+      title: `  ${c.title}  `,
+      excerpt: `${c.excerpt}\n`,
+      tags: ['ui-only-tag'],
+      metadata: { ...c.metadata, rowNumber: 999 },
+    }));
+
+    const wireA = compactChunksForWire(solo.chunks);
+    const wireB = compactChunksForWire(modifiedUiChunks);
+    expect(wireA).toEqual(wireB);
+    expect('metadata' in wireA[0]).toBe(false);
+    expect('tags' in wireA[0]).toBe(false);
+
+    const fpA = buildGeminiRequestFingerprint('/api/gemini/analyze', { chunks: wireA, reviewYear: 2026 });
+    const fpB = buildGeminiRequestFingerprint('/api/gemini/analyze', { chunks: wireB, reviewYear: 2026 });
+    expect(fpA).toBe(fpB);
+    expect(fpA).toMatch(/^\/api\/gemini\/analyze:[0-9a-f]{16}$/);
+
+    const promptMeta = {
+      totalChunks: 200,
+      includedChunks: 80,
+      deduplicatedChunks: 4,
+      truncatedChunks: 116,
+      estimatedTokens: 12000,
+      budgetChars: 48000,
+      truncated: true,
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify(solo.initialAnalysis), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Prompt-Meta': JSON.stringify(promptMeta),
+        },
+      })
+    );
+
+    try {
+      const res = await runYearAnalysisApi({
+        chunks: solo.chunks,
+        adjustments: [],
+        reviewYear: 2026,
+        datasetLabel: solo.label,
+      });
+      expect(res.promptMeta).toEqual(promptMeta);
+    } finally {
+      fetchSpy.mockRestore();
+      clearGeminiClientCache();
+    }
+  });
+
+  it('skips unaffected surfaces during targeted Challenge & Reshape overrides', () => {
+    const solo = SAMPLE_DATASETS['solo-builder'];
+    const baseWorkspace: WorkspaceState = {
+      datasetId: 'solo-builder',
+      datasetLabel: solo.label,
+      reviewYear: 2026,
+      chunks: solo.chunks,
+      adjustments: [],
+      analysis: solo.initialAnalysis,
+      plan: solo.initialPlan,
+      story: solo.initialStory,
+      chatMessages: [],
+    };
+
+    const planOnly = applyLocalChallengeResynthesis(baseWorkspace, {
+      id: 'adj-plan-only',
+      targetId: solo.initialPlan.quarterlyThemes[0].quarter,
+      targetTitle: 'Q1 Theme',
+      targetSection: 'plan',
+      originalClaim: solo.initialPlan.quarterlyThemes[0].focus,
+      userOverride: 'Focus Q1 strictly on retention interviews.',
+      rationale: 'Retention beats acquisition right now.',
+      createdAt: '2026-12-19T12:00:00Z',
+    });
+    expect(planOnly.adjustment.affectedSurfaces).toEqual(['plan']);
+    expect(planOnly.workspace.analysis?.executiveSynthesis.status).not.toBe('adjusted');
+    expect(planOnly.workspace.story?.slides.some((s) => s.status === 'adjusted')).toBe(false);
+
+    const storyOnly = applyLocalChallengeResynthesis(baseWorkspace, {
+      id: 'adj-story-only',
+      targetId: solo.initialStory.slides[0].id,
+      targetTitle: solo.initialStory.slides[0].headline,
+      targetSection: 'story',
+      originalClaim: solo.initialStory.slides[0].body,
+      userOverride: 'Lead with customer-outcome framing.',
+      rationale: 'Clearer for external readers.',
+      createdAt: '2026-12-19T12:01:00Z',
+    });
+    expect(storyOnly.adjustment.affectedSurfaces).toEqual(['story']);
+    expect(storyOnly.workspace.analysis?.executiveSynthesis.status).not.toBe('adjusted');
+    expect(storyOnly.workspace.plan?.quarterlyThemes.some((q) => q.status === 'adjusted')).toBe(false);
+
+    const privateChunk = solo.chunks.find((c) => c.isPrivate)!;
+    const privateTarget = applyLocalChallengeResynthesis(baseWorkspace, {
+      id: 'adj-private-only',
+      targetId: privateChunk.id,
+      targetTitle: privateChunk.title,
+      targetSection: 'pattern',
+      originalClaim: privateChunk.excerpt,
+      userOverride: 'Adjust private reflection internally.',
+      rationale: 'Must never cascade into public story.',
+      createdAt: '2026-12-19T12:02:00Z',
+    });
+    expect(privateTarget.adjustment.affectedSurfaces).not.toContain('story');
+    expect(privateTarget.workspace.story?.slides.some((s) => s.status === 'adjusted')).toBe(false);
+  });
+
+  it('compacts workspace storage payloads and falls back cleanly on QuotaExceededError', () => {
+    const solo = SAMPLE_DATASETS['solo-builder'];
+    const richWorkspace: WorkspaceState = {
+      datasetId: 'solo-builder',
+      datasetLabel: solo.label,
+      reviewYear: 2026,
+      chunks: solo.chunks.map((c) => ({ ...c, tags: ['verbose-tag'], metadata: { format: 'csv', rowNumber: 1 } })),
+      adjustments: [
+        {
+          id: 'adj-1',
+          targetId: 'tp-solo-1',
+          targetTitle: 'Title',
+          targetSection: 'turning_point',
+          originalClaim: 'Old',
+          userOverride: 'New',
+          rationale: 'Because',
+          createdAt: '2026-12-19T00:00:00Z',
+          diffs: [{ surface: 'overview', itemId: 'tp-solo-1', itemTitle: 'TP', before: 'a', after: 'b' }],
+        },
+      ],
+      analysis: solo.initialAnalysis,
+      plan: solo.initialPlan,
+      story: {
+        ...solo.initialStory,
+        includedChunkIds: ['ev-01', 'ev-02'],
+        redactedChunkIds: ['ev-05'],
+      },
+      chatMessages: Array.from({ length: 50 }, (_, i) => ({
+        id: `m-${i}`,
+        role: i % 2 === 0 ? ('user' as const) : ('assistant' as const),
+        content: `Message ${i}`,
+        citedIds: [],
+        timestamp: '2026-12-19T00:00:00Z',
+        isStreaming: i === 49,
+      })),
+    };
+
+    const compacted = compactWorkspaceForStorage(richWorkspace);
+    expect(compacted.story?.includedChunkIds).toEqual([]);
+    expect(compacted.story?.redactedChunkIds).toEqual([]);
+    expect(compacted.chatMessages).toHaveLength(40);
+    expect(compacted.chatMessages.every((m) => !('isStreaming' in m))).toBe(true);
+
+    let writes = 0;
+    let storedPayload = '';
+    const mockStorage = {
+      setItem(key: string, value: string) {
+        writes++;
+        expect(key).toBe(WORKSPACE_STORAGE_KEY);
+        if (writes === 1) {
+          throw new Error('QuotaExceededError');
+        }
+        storedPayload = value;
+      },
+    };
+
+    const saveResult = saveWorkspaceToStorage(richWorkspace, mockStorage);
+    expect(saveResult).toEqual({ saved: true, compacted: true });
+    expect(writes).toBe(2);
+
+    const parsed = JSON.parse(storedPayload) as WorkspaceState;
+    expect(parsed.chatMessages).toHaveLength(16);
+    expect(parsed.chunks[0].metadata).toBeUndefined();
+    expect(parsed.chunks[0].tags).toBeUndefined();
+    expect(parsed.adjustments[0].diffs).toBeUndefined();
   });
 });

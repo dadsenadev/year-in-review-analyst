@@ -36,6 +36,31 @@ export default defineConfig(() => {
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
     },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /[\\/]node_modules[\\/](react|react-dom|react-is|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'recharts-vendor',
+                test: /[\\/]node_modules[\\/](recharts|d3-[^\\/]+|victory-vendor|recharts-scale|decimal\.js-light|eventemitter3|es-toolkit|immer|@reduxjs|redux|reselect|use-sync-external-store)[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'lucide-vendor',
+                test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+                priority: 20,
+              },
+            ],
+          },
+        },
+      },
+    },
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {

@@ -64,7 +64,10 @@ export function ShareableStoryTab({
   const [verificationDrawerOpen, setVerificationDrawerOpen] = useState(false);
   const [copiedMode, setCopiedMode] = useState<'md' | 'html' | null>(null);
 
-  const { publicChunks, privateChunks } = partitionPrivacyChunks(chunks);
+  const { publicChunks, privateChunks } = useMemo(
+    () => partitionPrivacyChunks(chunks),
+    [chunks]
+  );
   const safePublicAdjustments = useMemo(
     () => filterPublicAdjustmentsForStory(adjustments, chunks),
     [adjustments, chunks]

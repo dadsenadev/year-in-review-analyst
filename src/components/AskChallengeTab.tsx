@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, FileSearch, MessageSquare, Send, SlidersHorizontal, Trash2 } from 'lucide-react';
 import type { AnalystAdjustment, ChatMessage, EvidenceChunk } from '../types/review';
 import type { ChallengeTarget } from './ChallengeModal';
@@ -26,14 +26,14 @@ interface AskChallengeTabProps {
   onDeleteAdjustment: (id: string) => void;
 }
 
-/** Splits text on [ev-...] or ev-... tokens and turns valid chunk IDs into clickable citation buttons */
-function RenderGroundedText({
+/** Splits text on [ev-...] or ev-... tokens and turns valid chunk IDs into clickable citation buttons using O(1) Map lookup */
+const RenderGroundedText = memo(function RenderGroundedText({
   text,
-  validIds,
+  validIdMap,
   onInspect,
 }: {
   text: string;
-  validIds: Set<string>;
+  validIdMap: Map<string, string>;
   onInspect: (id: string) => void;
 }) {
   const normalized = text.replace(/^\s*\*\s+/gm, '• ');
@@ -50,9 +50,7 @@ function RenderGroundedText({
         }
         const cleaned = part.replace(/^\[|\]$/g, '');
         if (/^ev-[a-z0-9-]+$/i.test(cleaned)) {
-          const matchedId = Array.from(validIds).find(
-            (v) => v.toLowerCase() === cleaned.toLowerCase()
-          );
+          const matchedId = validIdMap.get(cleaned.toLowerCase());
           if (matchedId) {
             return (
               <button
@@ -70,7 +68,7 @@ function RenderGroundedText({
       })}
     </div>
   );
-}
+});
 
 export function AskChallengeTab({
   chunks,
@@ -89,7 +87,11 @@ export function AskChallengeTab({
 }: AskChallengeTabProps) {
   const [input, setInput] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const validIdSet = new Set(chunks.map((c) => c.id));
+  const validIdMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of chunks) map.set(c.id.toLowerCase(), c.id);
+    return map;
+  }, [chunks]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -210,7 +212,7 @@ export function AskChallengeTab({
                       ) : (
                         <RenderGroundedText
                           text={msg.content || (msg.isStreaming ? 'Reviewing evidence…' : '')}
-                          validIds={validIdSet}
+                          validIdMap={validIdMap}
                           onInspect={(id) =>
                             onInspectEvidence(id, msg.citedIds, 'Analyst Chat Reply')
                           }

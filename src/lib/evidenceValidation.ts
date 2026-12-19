@@ -265,12 +265,12 @@ export function validateYearAnalysis(
   );
 
   if (undisclosedSparse.length > 0) {
-    const sparseChunkIds = chunks
-      .filter((c) => {
-        const label = MONTHS[getMonthIndex(c.timestamp) - 1];
-        return undisclosedSparse.includes(label);
-      })
-      .map((c) => c.id);
+    const sparseSet = new Set(undisclosedSparse);
+    const sparseChunkIds: string[] = [];
+    for (const c of chunks) {
+      const label = MONTHS[getMonthIndex(c.timestamp) - 1];
+      if (sparseSet.has(label)) sparseChunkIds.push(c.id);
+    }
 
     extraDisclosures.push({
       id: 'disc-sparse-months-auto',
@@ -381,14 +381,20 @@ export function sanitizeShareableStory(
 
 /**
  * Extracts valid cited EvidenceChunk IDs mentioned in a chat reply like `[ev-04]` or `ev-04`.
+ * Uses a single-pass Map lookup for O(chunks + matches) performance.
  */
 export function extractCitedIdsFromText(text: string, chunks: EvidenceChunk[]): string[] {
-  const validSet = new Set(chunks.map((c) => c.id));
+  const validByLower = new Map<string, string>();
+  for (const c of chunks) {
+    validByLower.set(c.id.toLowerCase(), c.id);
+  }
+  const seen = new Set<string>();
   const found: string[] = [];
   const matches = text.match(/\b(ev-[a-z0-9-]+)\b/gi) ?? [];
   for (const raw of matches) {
-    const exact = chunks.find((c) => c.id.toLowerCase() === raw.toLowerCase())?.id;
-    if (exact && validSet.has(exact) && !found.includes(exact)) {
+    const exact = validByLower.get(raw.toLowerCase());
+    if (exact && !seen.has(exact)) {
+      seen.add(exact);
       found.push(exact);
     }
   }

@@ -81,6 +81,36 @@ function extractPrivateExcerptPhrases(excerpt: string): string[] {
   return Array.from(candidates);
 }
 
+function buildScrubRegexes(privateChunks: EvidenceChunk[]): RegExp[] {
+  const regexes: RegExp[] = [];
+  for (const priv of privateChunks) {
+    regexes.push(new RegExp(`\\[?\\b${escapeRegExp(priv.id)}\\b\\]?`, 'gi'));
+
+    const titlesToScrub = [priv.title.trim(), stripPrivacyPrefix(priv.title)].filter(
+      (t) => t.length >= 8
+    );
+    for (const t of titlesToScrub) {
+      regexes.push(new RegExp(escapeRegExp(t), 'gi'));
+    }
+
+    for (const phrase of extractPrivateExcerptPhrases(priv.excerpt)) {
+      regexes.push(new RegExp(escapeRegExp(phrase), 'gi'));
+    }
+  }
+  return regexes;
+}
+
+function applyScrubRegexes(input: string | undefined, regexes: RegExp[]): string {
+  if (!input) return '';
+  if (regexes.length === 0) return String(input);
+  let text = String(input);
+  for (const re of regexes) {
+    re.lastIndex = 0;
+    text = text.replace(re, '[redacted]');
+  }
+  return text;
+}
+
 /**
  * Scrubs any literal private chunk IDs, private titles, or private excerpt snippets
  * from an arbitrary text string before rendering or export.
@@ -89,32 +119,8 @@ export function scrubPrivateContentFromText(
   input: string | undefined,
   privateChunks: EvidenceChunk[]
 ): string {
-  if (!input) return '';
-  let text = String(input);
-
-  for (const priv of privateChunks) {
-    // 1. Scrub exact ID mentions (bracketed or bare)
-    const idRe = new RegExp(`\\[?\\b${escapeRegExp(priv.id)}\\b\\]?`, 'gi');
-    text = text.replace(idRe, '[redacted]');
-
-    // 2. Scrub full title and prefix-stripped title
-    const titlesToScrub = [priv.title.trim(), stripPrivacyPrefix(priv.title)].filter(
-      (t) => t.length >= 8
-    );
-    for (const t of titlesToScrub) {
-      const titleRe = new RegExp(escapeRegExp(t), 'gi');
-      text = text.replace(titleRe, '[redacted]');
-    }
-
-    // 3. Scrub verbatim private excerpt segments
-    const phrases = extractPrivateExcerptPhrases(priv.excerpt);
-    for (const phrase of phrases) {
-      const phraseRe = new RegExp(escapeRegExp(phrase), 'gi');
-      text = text.replace(phraseRe, '[redacted]');
-    }
-  }
-
-  return text;
+  if (!input || privateChunks.length === 0) return input ? String(input) : '';
+  return applyScrubRegexes(input, buildScrubRegexes(privateChunks));
 }
 
 /**
@@ -168,6 +174,8 @@ export function sanitizeStoryForPrivacy(
   const { publicChunks, privateChunks } = splitByPrivacy(chunks);
   const publicIdSet = new Set(publicChunks.map((c) => c.id));
   const privateIdSet = new Set(privateChunks.map((c) => c.id));
+  // Precompile scrub regexes once for the entire story deck
+  const scrubRegexes = buildScrubRegexes(privateChunks);
 
   const slides = (story.slides ?? []).map((slide) => {
     const safeIds = (slide.evidence_ids ?? []).filter(
@@ -175,20 +183,20 @@ export function sanitizeStoryForPrivacy(
     );
     return {
       ...slide,
-      kicker: scrubPrivateContentFromText(slide.kicker, privateChunks),
-      headline: scrubPrivateContentFromText(slide.headline, privateChunks),
-      body: scrubPrivateContentFromText(
+      kicker: applyScrubRegexes(slide.kicker, scrubRegexes),
+      headline: applyScrubRegexes(slide.headline, scrubRegexes),
+      body: applyScrubRegexes(
         typeof slide.body === 'string' ? slide.body : String(slide.body ?? ''),
-        privateChunks
+        scrubRegexes
       ),
       keyStat: slide.keyStat
-        ? scrubPrivateContentFromText(slide.keyStat, privateChunks)
+        ? applyScrubRegexes(slide.keyStat, scrubRegexes)
         : slide.keyStat,
       adjustmentNote: slide.adjustmentNote
-        ? scrubPrivateContentFromText(slide.adjustmentNote, privateChunks)
+        ? applyScrubRegexes(slide.adjustmentNote, scrubRegexes)
         : slide.adjustmentNote,
       previousClaim: slide.previousClaim
-        ? scrubPrivateContentFromText(slide.previousClaim, privateChunks)
+        ? applyScrubRegexes(slide.previousClaim, scrubRegexes)
         : slide.previousClaim,
       evidence_ids: safeIds,
     };
@@ -196,9 +204,9 @@ export function sanitizeStoryForPrivacy(
 
   return {
     ...story,
-    title: scrubPrivateContentFromText(story.title, privateChunks),
-    subtitle: scrubPrivateContentFromText(story.subtitle, privateChunks),
-    audienceNote: scrubPrivateContentFromText(story.audienceNote, privateChunks),
+    title: applyScrubRegexes(story.title, scrubRegexes),
+    subtitle: applyScrubRegexes(story.subtitle, scrubRegexes),
+    audienceNote: applyScrubRegexes(story.audienceNote, scrubRegexes),
     slides,
     includedChunkIds: publicChunks.map((c) => c.id),
     redactedChunkIds: privateChunks.map((c) => c.id),

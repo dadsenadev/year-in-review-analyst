@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -75,12 +75,35 @@ export function NextYearPlanTab({
   const nextYear = reviewYear + 1;
   const [sliderValue, setSliderValue] = useState<number>(plan?.capacityLevel ?? 65);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const sliderCommitTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (typeof plan?.capacityLevel === 'number') {
       setSliderValue(plan.capacityLevel);
     }
   }, [plan?.capacityLevel]);
+
+  useEffect(() => {
+    return () => {
+      if (sliderCommitTimerRef.current !== null) {
+        window.clearTimeout(sliderCommitTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSliderChange = useCallback(
+    (val: number) => {
+      setSliderValue(val);
+      if (!plan) return;
+      if (sliderCommitTimerRef.current !== null) {
+        window.clearTimeout(sliderCommitTimerRef.current);
+      }
+      sliderCommitTimerRef.current = window.setTimeout(() => {
+        onUpdatePlan({ ...plan, capacityLevel: val });
+      }, 180);
+    },
+    [plan, onUpdatePlan]
+  );
 
   if (!plan) {
     return (
@@ -269,11 +292,7 @@ export function NextYearPlanTab({
             max={100}
             step={5}
             value={sliderValue}
-            onChange={(e) => {
-              const val = Number(e.target.value);
-              setSliderValue(val);
-              onUpdatePlan({ ...plan, capacityLevel: val });
-            }}
+            onChange={(e) => handleSliderChange(Number(e.target.value))}
             className="w-full accent-[#1E3A8A] cursor-pointer"
           />
           <div className="flex justify-between text-[11px] text-stone-500">

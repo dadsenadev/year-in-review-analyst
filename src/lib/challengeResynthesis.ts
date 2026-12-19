@@ -78,6 +78,9 @@ function collectTargetEvidenceIds(
   adjustment: AnalystAdjustment
 ): Set<string> {
   const ids = new Set<string>();
+  if (workspace.chunks.some((c) => c.id === adjustment.targetId)) {
+    ids.add(adjustment.targetId);
+  }
   const analysis = workspace.analysis;
   if (analysis) {
     if (adjustment.targetSection === 'synthesis') {
@@ -163,10 +166,12 @@ export function applyLocalChallengeResynthesis(
 
   const diffs: AdjustmentDiffEntry[] = [];
   const affectedSurfaces = new Set<'overview' | 'plan' | 'story' | 'chat'>();
+  const targetsPlanOnly = baseAdjustment.targetSection === 'plan';
+  const targetsStoryOnly = baseAdjustment.targetSection === 'story';
 
-  // 1. Re-synthesize Year Overview
+  // 1. Re-synthesize Year Overview (skip unrelated overview rewrites for targeted plan/story overrides)
   let nextAnalysis: YearAnalysis | null = workspace.analysis;
-  if (workspace.analysis) {
+  if (workspace.analysis && !targetsPlanOnly && !targetsStoryOnly) {
     const a = workspace.analysis;
     let synthesisChanged = false;
 
@@ -286,9 +291,9 @@ export function applyLocalChallengeResynthesis(
     };
   }
 
-  // 2. Re-synthesize affected Next-Year Plan items
+  // 2. Re-synthesize affected Next-Year Plan items (skip unaffected sections on targeted story-only edits)
   let nextPlan: NextYearPlan | null = workspace.plan;
-  if (workspace.plan) {
+  if (workspace.plan && !targetsStoryOnly) {
     const p = workspace.plan;
     let planTouched = false;
 
@@ -393,11 +398,19 @@ export function applyLocalChallengeResynthesis(
     }
   }
 
-  // 3. Re-synthesize affected Shareable Story slide(s) — strictly using public framing only
+  // 3. Re-synthesize affected Shareable Story slide(s) — skip if target is plan-only or strictly private
   let nextStory: ShareableStory | null = workspace.story;
-  if (workspace.story && workspace.story.slides.length > 0) {
+  const publicIdSet = new Set<string>();
+  const privateIdSet = new Set<string>();
+  for (const c of workspace.chunks) {
+    if (c.isPrivate) privateIdSet.add(c.id);
+    else publicIdSet.add(c.id);
+  }
+  const hasOnlyPrivateTargetIds =
+    targetIds.size > 0 && Array.from(targetIds).every((id) => privateIdSet.has(id));
+
+  if (workspace.story && workspace.story.slides.length > 0 && !targetsPlanOnly && !hasOnlyPrivateTargetIds) {
     const s = workspace.story;
-    const publicIdSet = new Set(workspace.chunks.filter((c) => !c.isPrivate).map((c) => c.id));
     const publicTargetIds = new Set(Array.from(targetIds).filter((id) => publicIdSet.has(id)));
 
     const slideScores = s.slides.map((slide, idx) => ({

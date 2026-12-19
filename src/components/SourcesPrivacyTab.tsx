@@ -20,6 +20,7 @@ import {
   parseArtifactBatch,
   type FileParseOutcome,
 } from '../parsers';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { PrivateBadge } from './EditorialBadges';
 
 interface SourcesPrivacyTabProps {
@@ -56,13 +57,15 @@ export function SourcesPrivacyTab({
   const [isParsingFiles, setIsParsingFiles] = useState(false);
   const [fileOutcomes, setFileOutcomes] = useState<FileParseOutcome[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearch = useDebouncedValue(searchQuery, 150);
   const [privacyFilter, setPrivacyFilter] = useState<'all' | 'public' | 'private'>('all');
   const [rangeStart, setRangeStart] = useState('2026-08-01');
   const [rangeEnd, setRangeEnd] = useState('2026-09-30');
   const [rangeFeedback, setRangeFeedback] = useState<string | null>(null);
 
-  const fileGroups = useMemo(() => {
+  const { fileGroups, publicCount, privateCount } = useMemo(() => {
     const map = new Map<string, { fileName: string; total: number; privateCount: number }>();
+    let priv = 0;
     for (const c of chunks) {
       const entry = map.get(c.sourceFile) ?? {
         fileName: c.sourceFile,
@@ -70,17 +73,21 @@ export function SourcesPrivacyTab({
         privateCount: 0,
       };
       entry.total += 1;
-      if (c.isPrivate) entry.privateCount += 1;
+      if (c.isPrivate) {
+        entry.privateCount += 1;
+        priv += 1;
+      }
       map.set(c.sourceFile, entry);
     }
-    return Array.from(map.values());
+    return {
+      fileGroups: Array.from(map.values()),
+      publicCount: chunks.length - priv,
+      privateCount: priv,
+    };
   }, [chunks]);
 
-  const publicCount = chunks.filter((c) => !c.isPrivate).length;
-  const privateCount = chunks.length - publicCount;
-
   const filteredChunks = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return chunks.filter((c) => {
       if (privacyFilter === 'public' && c.isPrivate) return false;
       if (privacyFilter === 'private' && !c.isPrivate) return false;
@@ -93,7 +100,7 @@ export function SourcesPrivacyTab({
         c.timestamp.includes(q)
       );
     });
-  }, [chunks, searchQuery, privacyFilter]);
+  }, [chunks, debouncedSearch, privacyFilter]);
 
   const processFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
